@@ -51,6 +51,9 @@ struct CanonicalIndexReadCorruptionTests {
             try transaction.setValue(ByteString(), for: corruptKey)
         }
 
+        await #expect(throws: CanonicalReadError.self) {
+            try await QueryExecutor(context: context, query: rangeQuery).page(size: 1, includeTotalCount: true)
+        }
         do {
             _ = try await executeCanonical(
                 context: scenario.container.testBaseContext(),

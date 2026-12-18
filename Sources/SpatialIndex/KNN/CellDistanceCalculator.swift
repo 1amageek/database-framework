@@ -165,22 +165,6 @@ public struct CellDistanceCalculator: Sendable {
     ///   - to: Destination point
     /// - Returns: Distance in meters
     public static func haversineDistance(from: GeographicPoint, to: GeographicPoint) -> Double {
-        let lat1 = from.latitude * .pi / 180.0
-        let lat2 = to.latitude * .pi / 180.0
-        let dLat = (to.latitude - from.latitude) * .pi / 180.0
-        let dLon = (to.longitude - from.longitude) * .pi / 180.0
-
-        let halfLatitudeSine = DatabaseMath.sine(dLat / 2)
-        let halfLongitudeSine = DatabaseMath.sine(dLon / 2)
-        let a = halfLatitudeSine * halfLatitudeSine +
-                DatabaseMath.cosine(lat1) * DatabaseMath.cosine(lat2) *
-                halfLongitudeSine * halfLongitudeSine
-        let clampedA = min(1, max(0, a))
-        let c = 2 * DatabaseMath.arcTangent(
-            y: DatabaseMath.squareRoot(clampedA),
-            x: DatabaseMath.squareRoot(1 - clampedA)
-        )
-
-        return earthRadiusMeters * c
+        GeographicDistance.meters(from: from, to: to)
     }
 }

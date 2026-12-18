@@ -105,7 +105,8 @@ extension Query {
 extension SortDescriptor {
     /// Convert a SortDescriptor to a QueryIR SortKey.
     public func toSortKey() -> SortKey {
-        SortKey(
+        if let distance { return SortKey(distance.expression, direction: order.toSortDirection, nulls: .last) }
+        return SortKey(
             .column(ColumnRef(column: fieldName)),
             direction: order.toSortDirection
         )

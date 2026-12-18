@@ -1,3 +1,4 @@
+import DatabaseTypes
 import DatabaseKit
 import StorageKit
 import TestSupport
@@ -383,6 +384,129 @@ struct BitmapFusionInputTests {
                 )
             ).promoteToOutput()
             return (bitmap.cardinality, Array(bitmap))
+        }
+    }
+}
+
+extension BitmapFusionInputTests {
+    @Test("Exact ordered pages preserve the global top rows beyond the first bitmap candidates")
+    func globalOrder() async throws {
+        let db = try await makeContainer()
+        defer { await db.shutdown() }
+        let context = db.testBaseContext()
+        let query = context.fetch(BitmapFusionExecutionItem.self)
+            .where(BitmapFusionExecutionItem.fields.status == "active")
+            .orderBy(BitmapFusionExecutionItem.fields.priority, .descending)
+        struct Summary: Sendable {
+            let id: String
+            let priority: Int64
+        }
+        let projected = query.select(Summary.init, BitmapFusionExecutionItem.fields.id,
+            BitmapFusionExecutionItem.fields.priority)
+        var previous = 0
+        for count in [30, 300, 1200] {
+            for i in previous..<count {
+                try context.insert(BitmapFusionExecutionItem(id: "record-\(i)", status: "active",
+                    region: i < 30 ? "north" : "south", priority: Int64(i)))
+                if (i + 1).isMultiple(of: 100) { try await context.save() }
+            }
+            try await context.save()
+            previous = count
+            let full = try await query.page(size: 30)
+            #expect(full.items.map(\.priority) == (count - 30..<count).reversed().map(Int64.init))
+            #expect(full.totalCount == nil)
+            let page = try await projected.page(size: 30, includeTotalCount: true)
+            #expect(page.items.map(\.priority) == (count - 30..<count).reversed().map(Int64.init))
+            #expect(page.totalCount == UInt64(count))
+            let selection = try BitmapFusionExecutionItem.select(BitmapFusionExecutionItem.fields.priority)
+                .where(BitmapFusionExecutionItem.fields.status == "active")
+                .orderBy(BitmapFusionExecutionItem.fields.priority, .descending)
+            let rows = try await context.query(selection).page(size: 30)
+            #expect(rows.items.map(\.values) == page.items.map { [.primitive(.int64($0.priority))] })
+            #expect((page.nextCursor == nil) == (count == 30))
+            if let cursor = page.nextCursor {
+                let second = try await projected.page(size: 30, after: cursor)
+                #expect(second.items.map(\.priority) == (count - 60..<count - 30).reversed().map(Int64.init))
+                #expect(second.totalCount == nil)
+                await #expect(throws: QueryPageError.invalidCursor) {
+                    try await query.page(size: 30, after: cursor)
+                }
+            }
+        }
+        await #expect(throws: QueryPageError.conflictingWindow) {
+            try await query.limit(5).page(size: 30)
+        }
+        await #expect(throws: QueryPageError.invalidSize) { try await query.page(size: 0) }
+    }
+}
+
+@Persistable
+private struct ScheduledVisit {
+    var id: String
+    var occurrences: [ClosedRange<Int32>]
+    var point: GeographicPoint?
+}
+
+extension BitmapFusionInputTests {
+    @Test("Schedule gaps, tied distances and read version changes")
+    func scheduleAndDistance() async throws {
+        let entity = try ScheduledVisit.schemaEntity
+        let runtime = try EntityRuntimeDefinition(ScheduledVisit.self)
+        let db = try await DBContainer.open(
+            testing: try Schema(entities: [entity]),
+            configuration: .testing(storageEngine: InMemoryEngine()),
+            runtimeConfiguration: try DatabaseRuntimeConfiguration(
+                executionIdentity: DatabaseExecutionRuntimeIdentity(identifier: "schedule-tests", revision: 1),
+                entityRuntimes: [runtime.registration()]
+            ),
+            security: .testingDisabled
+        )
+        defer { await db.shutdown() }
+        let context = db.testBaseContext()
+        let center = try GeographicPoint(latitude: 0, longitude: 179.9)
+        let across = try GeographicPoint(latitude: 0, longitude: -179.9)
+        for i in 0..<33 {
+            try context.insert(ScheduledVisit(id: "place-\(i)",
+                occurrences: i < 30 ? [1...1, 10...10] : [4...6, 5...9],
+                point: i < 30 ? center : (i == 32 ? nil : across)))
+        }
+        try await context.save()
+        let distance = ScheduledVisit.fields.point.distance(to: center)
+        let radius = try QueryDistance.kilometers(25)
+        let active = ScheduledVisit.fields.occurrences.overlaps(5...5)
+        let query = context.fetch(ScheduledVisit.self).where(active).where(distance <= radius).orderBy(distance)
+        let executed = try await query.execute()
+        #expect(Set(executed.map(\.id)) == ["place-30", "place-31"])
+        let count = try await query.count()
+        #expect(count == 2)
+        let selected = try await query.select({ $0 }, ScheduledVisit.fields.id).limit(1).execute()
+        #expect(selected == ["place-30"])
+        let outside = Predicate<ScheduledVisit>.not(distance <= radius)
+        let missing = try await context.fetch(ScheduledVisit.self).where(outside).page(size: 10)
+        #expect(missing.items.map(\.id) == ["place-32"])
+        let exclusion = try ScheduledVisit.select(ScheduledVisit.fields.id).where(outside)
+        let excluded = try await context.query(exclusion).page(size: 10)
+        #expect(excluded.items.isEmpty)
+        let plain = try await context.fetch(ScheduledVisit.self).page(size: 30)
+        let after = try #require(plain.nextCursor)
+        let final = try await context.fetch(ScheduledVisit.self).page(size: 30, after: after)
+        #expect(final.items.count == 3)
+        #expect(Set((plain.items + final.items).map(\.id)).count == 33)
+        let first = try await query.page(size: 1, includeTotalCount: true)
+        #expect(first.items.map(\.id) == ["place-30"])
+        #expect(first.totalCount == 2)
+        let cursor = try #require(first.nextCursor)
+        let next = try await query.page(size: 1, after: cursor)
+        #expect(next.items.map(\.id) == ["place-31"])
+        #expect(next.nextCursor == nil)
+        let selection = try ScheduledVisit.select(ScheduledVisit.fields.id)
+            .where(distance <= radius).where(active).orderBy(distance)
+        let rows = try await context.query(selection).page(size: 30)
+        #expect(rows.items.map(\.values) == [[.primitive(.string("place-30"))], [.primitive(.string("place-31"))]])
+        try context.insert(ScheduledVisit(id: "new", occurrences: [5...5], point: center))
+        try await context.save()
+        await #expect(throws: QueryPageError.invalidCursor) {
+            try await query.page(size: 1, after: cursor)
         }
     }
 }

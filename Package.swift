@@ -109,7 +109,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/1amageek/database-kit.git",
-            from: "26.1026.0",
+            from: "26.1219.0",
             traits: multiBaseTraits
         ),
         .package(
@@ -118,7 +118,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/1amageek/storage-kit.git",
-            from: "26.1026.0"
+            from: "26.1219.0"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.7.0"),
         .package(url: "https://github.com/apple/swift-metrics.git", from: "2.7.0"),

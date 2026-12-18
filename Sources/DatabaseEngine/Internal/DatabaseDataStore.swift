@@ -746,6 +746,32 @@ package final class DatabaseDataStore: DataStore, Sendable {
         transaction: any TransactionAccess,
         workMeter: DatabaseWorkMeter
     ) async throws -> DatabaseRetainedPrimaryKeys {
+        var retained = try DatabaseRetainedArrayBuilder<
+            DatabaseRetainedPrimaryKey
+        >(
+            workMeter: workMeter,
+            stage: .indexScan,
+            layout: try DatabaseRetainedArrayLayout.forElement(
+                DatabaseRetainedPrimaryKey.self
+            )
+        )
+        try await consumePrimaryKeys(for: accessPath, transaction: transaction, workMeter: workMeter) { primaryKey in
+            try retained.append(
+                footprint: DatabaseIntermediateFootprint(rows: 1),
+                at: .indexScan,
+                make: { primaryKey }
+            )
+        }
+        return try DatabaseRetainedPrimaryKeys(buffer: retained.finish())
+    }
+
+    /// Share range derivation, index validation and cursor cleanup with canonical reads.
+    private func consumePrimaryKeys(
+        for accessPath: ScalarIndexAccessPath,
+        transaction: any TransactionAccess,
+        workMeter: DatabaseWorkMeter,
+        consume: (DatabaseRetainedPrimaryKey) async throws -> Void
+    ) async throws {
         let descriptor = accessPath.descriptor
         let condition = accessPath.condition
         let indexSubspace = try indexLifecycleStore.indexSubspace(
@@ -811,15 +837,6 @@ package final class DatabaseDataStore: DataStore, Sendable {
             requested: nil,
             workMeter: workMeter
         ) ?? 0
-        var retained = try DatabaseRetainedArrayBuilder<
-            DatabaseRetainedPrimaryKey
-        >(
-            workMeter: workMeter,
-            stage: .indexScan,
-            layout: try DatabaseRetainedArrayLayout.forElement(
-                DatabaseRetainedPrimaryKey.self
-            )
-        )
         try workMeter.consume(at: .indexScan)
 
         let begin: ByteString
@@ -868,13 +885,46 @@ package final class DatabaseDataStore: DataStore, Sendable {
         try await cursor.consume { key, _ in
             try workMeter.consume(at: .storageRow)
             let primaryKey = try decode(key)
-            try retained.append(
-                footprint: DatabaseIntermediateFootprint(rows: 1),
-                at: .indexScan,
-                make: { primaryKey }
-            )
+            try await consume(primaryKey)
         }
-        return try DatabaseRetainedPrimaryKeys(buffer: retained.finish())
+    }
+
+    func consumePageCandidates<T: Persistable>(
+        for query: Query<T>, transaction: any TransactionAccess,
+        startingAfter: ByteString?, workMeter: DatabaseWorkMeter,
+        visit: (ByteString, ByteString, Bool) async throws -> Bool
+    ) async throws {
+        let items = itemSubspace.subspace(T.persistableType)
+        let storage = container.itemStorageFactory.make(transaction: transaction, blobsSubspace: blobsSubspace)
+        if !query.predicates.isEmpty,
+           let selection = try ScalarIndexAccessPlanner.select(
+                for: query.predicates.count == 1 ? query.predicates[0] : .and(query.predicates),
+                descriptors: indexDescriptors, forcedIndexName: nil
+           ) {
+            let path = try Self.encodeScalarIndexAccess(selection)
+            let name = path.descriptor.name
+            let state = try await indexLifecycleStore.state(of: name, transaction: transaction)
+            if state.isReadable {
+                try await consumePrimaryKeys(for: path, transaction: transaction, workMeter: workMeter) { id in
+                    try await id.withValue { primaryKey in
+                        let key = items.pack(primaryKey)
+                        guard let data = try await storage.readRetained(
+                            for: key, snapshot: true, workMeter: workMeter, stage: .storageRow
+                        ) else {
+                            throw CanonicalReadError.danglingIndexEntry(
+                                indexName: name, primaryKey: Self.hexadecimalString(key.dropFirst(items.prefix.count)))
+                        }
+                        _ = try await visit(key, data, false)
+                    }
+                }
+                return
+            }
+        }
+        let (begin, end) = items.range()
+        try await storage.consumeRetainedScanWhile(begin: begin, end: end, startingAfter: startingAfter,
+            snapshot: true, workMeter: workMeter, stage: .storageRow) { key, data in
+            try await visit(key, data, true)
+        }
     }
 
     private func retainedPrimaryKey(

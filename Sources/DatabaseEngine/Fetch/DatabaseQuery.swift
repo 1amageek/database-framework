@@ -259,10 +259,10 @@ extension FieldComparison {
                 field: field
             )
         }
-        return evaluate(modelFieldValue)
+        return try evaluate(modelFieldValue)
     }
 
-    private func evaluate(_ modelFieldValue: FieldValue) -> Bool {
+    func evaluate(_ modelFieldValue: FieldValue) throws(QueryEvaluationError) -> Bool {
         switch op {
         case .isNil:
             return modelFieldValue.isNull
@@ -313,6 +313,18 @@ extension FieldComparison {
                 return op == .in ? contains : !contains
             }
             return false
+        case .overlaps, .withinDistance:
+            if case .array(let parts) = value, parts.count == 2 {
+                if op == .overlaps, let match = IntervalMatch.matches(modelFieldValue, lower: parts[0], upper: parts[1]) {
+                    return match
+                }
+                if op == .withinDistance, case .geographicPoint(let point) = modelFieldValue,
+                   case .geographicPoint(let center) = parts[0], case .float64(let radius) = parts[1],
+                   radius.isFinite, radius >= 0 {
+                    return GeographicDistance.meters(from: point, to: center) <= radius
+                }
+            }
+            throw .incomparableValues(entity: T.persistableType, field: field, left: modelFieldValue, right: value)
         case .isNil, .isNotNil:
             return false
         }
@@ -334,6 +346,13 @@ public struct SortDescriptor<T: Persistable>: Sendable {
 
     /// Sort order
     public let order: SortOrder
+    let distance: DistanceExpression<T>?
+
+    init(distance: DistanceExpression<T>, order: SortOrder) {
+        self.field = distance.field
+        self.order = order
+        self.distance = distance
+    }
 
     /// Create a sort descriptor from a compile-time typed field.
     public init<V: Comparable & Sendable>(
@@ -342,12 +361,14 @@ public struct SortDescriptor<T: Persistable>: Sendable {
     ) {
         self.field = field.identity
         self.order = order
+        self.distance = nil
     }
 
     /// Create a sort descriptor from an identity validated by QueryIR binding.
     package init(field: FieldIdentity, order: SortOrder) {
         self.field = field
         self.order = order
+        self.distance = nil
     }
 
     // MARK: - Comparison
@@ -359,6 +380,21 @@ public struct SortDescriptor<T: Persistable>: Sendable {
     ) throws(QueryEvaluationError) -> QueryComparison {
         let left = try fieldValue(from: lhs)
         let right = try fieldValue(from: rhs)
+        return try compare(left, right)
+    }
+
+    func compare(_ left: FieldValue, _ right: FieldValue) throws(QueryEvaluationError) -> QueryComparison {
+        if let distance {
+            if left.isNull { return right.isNull ? .equal : .greaterThan }
+            if right.isNull { return .lessThan }
+            guard case .geographicPoint(let a) = left, case .geographicPoint(let b) = right else {
+                throw .incomparableValues(entity: T.persistableType, field: field, left: left, right: right)
+            }
+            let x = GeographicDistance.meters(from: a, to: distance.center)
+            let y = GeographicDistance.meters(from: b, to: distance.center)
+            if x == y { return .equal }
+            return (x < y) == (order == .ascending) ? .lessThan : .greaterThan
+        }
         let rawResult: QueryComparison
         do {
             rawResult = try FieldValueComparator.compare(left, right)
@@ -457,6 +493,12 @@ public struct QueryExecutor<T: Persistable>: Sendable {
     }
 
     /// Set maximum number of results
+    public func orderBy(_ distance: DistanceExpression<T>, _ order: SortOrder = .ascending) -> Self {
+        var copy = self
+        copy.query.sortDescriptors.append(SortDescriptor(distance: distance, order: order))
+        return copy
+    }
+
     public func limit(_ count: Int) -> QueryExecutor<T> {
         var copy = self
         copy.query = query.limit(count)

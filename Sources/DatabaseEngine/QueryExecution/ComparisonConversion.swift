@@ -19,6 +19,17 @@ extension FieldComparisonOperator {
         value: FieldValue
     ) throws(LiteralConversionError) -> DatabaseKit.Expression {
         let col = DatabaseKit.Expression.column(ColumnRef(column: column))
+        if self == .overlaps || self == .withinDistance {
+            guard case .array(let parts) = value, parts.count == 2 else {
+                throw .fieldValueConversionInvariantViolation
+            }
+            let lower = Expression.literal(.queryValue(.primitive(parts[0])))
+            let upper = Expression.literal(.queryValue(.primitive(parts[1])))
+            if self == .overlaps {
+                return .function(FunctionCall(name: "interval_overlaps", arguments: [col, lower, upper]))
+            }
+            return .lessThanOrEqual(.function(FunctionCall(name: "great_circle_meters", arguments: [col, lower])), upper)
+        }
         let lit = DatabaseKit.Expression.literal(try value.toLiteral())
 
         switch self {
@@ -72,6 +83,7 @@ extension FieldComparisonOperator {
                 )
             }
             return .notInList(col, values: [lit])
+        case .overlaps, .withinDistance: throw .fieldValueConversionInvariantViolation
         case .isNil:
             return .isNull(col)
         case .isNotNil:

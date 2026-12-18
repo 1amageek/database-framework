@@ -324,3 +324,47 @@ jobs:
           name: ${{ matrix.artifact }}
           path: /tmp/database-framework-docker-results
           if-no-files-found: error
+
+  release-targets:
+    name: Release build (${{ matrix.sdk }})
+    runs-on: xcode-27
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: wasm
+            snapshot: swift-6.4.x-DEVELOPMENT-SNAPSHOT-2026-08-14-a
+            toolchain: org.swift.64202608141a
+            directory: wasm-sdk
+            checksum: 11fabfac6804222569d330fbbb5fa34eef736abda46790e723ac73b256fd1c7a
+          - sdk: static-linux-0.1.0
+            snapshot: swift-6.4.x-DEVELOPMENT-SNAPSHOT-2026-07-23-a
+            toolchain: org.swift.64202607231a
+            directory: static-sdk
+            checksum: 2771036e478c0f9322a1735ce8baa3087ffa1d802ea4dd7ba564854300266bdd
+    env:
+      SWIFT_SNAPSHOT: ${{ matrix.snapshot }}
+      TOOLCHAINS: ${{ matrix.toolchain }}
+      SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install matching compiler and SDK
+        run: |
+          root=https://download.swift.org/swift-6.4.x-branch
+          package="$RUNNER_TEMP/$SWIFT_SNAPSHOT-osx.pkg"
+          curl -fL --retry 3 -o "$package" "$root/xcode/$SWIFT_SNAPSHOT/$SWIFT_SNAPSHOT-osx.pkg"
+          installer -pkg "$package" -target CurrentUserHomeDirectory
+          linker="$(env -u TOOLCHAINS xcrun --find ld)"
+          ln -sf "$linker" "$HOME/Library/Developer/Toolchains/$SWIFT_SNAPSHOT.xctoolchain/usr/bin/ld"
+          swift --version
+          swift sdk install "$root/${{ matrix.directory }}/$SWIFT_SNAPSHOT/${SWIFT_SNAPSHOT}_$SDK.artifactbundle.tar.gz" --checksum "${{ matrix.checksum }}"
+      - name: Build the complete runtime
+        run: |
+          build=(swift build --product Database --disable-default-traits --traits AllRuntimeFeatures -c release -debug-info-format none)
+          if [[ "$SDK" == wasm ]]; then
+            "${build[@]}" --swift-sdk "${SWIFT_SNAPSHOT}_wasm"
+            "${build[@]}" --swift-sdk "${SWIFT_SNAPSHOT}_wasm-embedded"
+          else
+            "${build[@]}" --swift-sdk "${SWIFT_SNAPSHOT}_$SDK" --triple aarch64-swift-linux-musl
+          fi

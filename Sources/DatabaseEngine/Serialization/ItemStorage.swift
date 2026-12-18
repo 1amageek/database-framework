@@ -183,6 +183,24 @@ public struct ItemStorage: Sendable {
         stage: DatabaseWorkStage,
         _ body: (ByteString, ByteString) async throws -> Void
     ) async throws {
+        try await consumeRetainedScanWhile(begin: begin, end: end, startingAfter: startingAfter,
+            snapshot: snapshot, limit: limit, reverse: reverse, workMeter: workMeter, stage: stage) { key, data in
+            try await body(key, data)
+            return true
+        }
+    }
+
+    package func consumeRetainedScanWhile(
+        begin: ByteString,
+        end: ByteString,
+        startingAfter: ByteString? = nil,
+        snapshot: Bool = false,
+        limit: Int = 0,
+        reverse: Bool = false,
+        workMeter: DatabaseWorkMeter,
+        stage: DatabaseWorkStage,
+        _ body: (ByteString, ByteString) async throws -> Bool
+    ) async throws {
         guard limit >= 0 else {
             throw ItemStorageError.invalidScanLimit(limit)
         }
@@ -196,7 +214,7 @@ public struct ItemStorage: Sendable {
             snapshot: snapshot,
             streamingMode: limit > 0 ? .small : .wantAll
         )
-        try await cursor.consume { key, envelopeBytes in
+        try await cursor.consumeWhile { key, envelopeBytes in
             // Bound fast-path continuations while the cursor still owns this retained row.
             await Task.yield()
             try workMeter.checkpoint(at: stage)
@@ -207,9 +225,10 @@ public struct ItemStorage: Sendable {
                 workMeter: workMeter,
                 stage: stage
             )
-            try await body(key, data)
+            let more = try await body(key, data)
             await Task.yield()
             try workMeter.checkpoint(at: stage)
+            return more
         }
     }
 

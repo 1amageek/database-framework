@@ -69,6 +69,8 @@ public struct PropertyFilter: Sendable {
         if fieldValue.isNull { return false }
 
         switch op {
+        case .overlaps, .withinDistance:
+            throw GraphPropertyFilterError.operatorTypeMismatch(field: fieldName, operation: op)
         case .equal:
             return fieldValue.isEqual(to: value)
         case .notEqual:

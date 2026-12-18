@@ -57,3 +57,26 @@ compares new typed construction with SQL through real SQLite, including NULL
 negation, while retaining authority, budgets, rollback, restart and close tests.
 Changes to declaration representation require Kit and these consumers to be
 rechecked; execution policy changes remain owned by their Engine contracts.
+
+## Bounded ranked selection
+
+Retain the best requested rows only after testing all required conditions.
+A candidate limit is valid only if omitted candidates cannot affect the answer.
+Use the same ordering for ranking and continuation, with identity as final key.
+Reject pagination combined with explicit limits or offsets. Bind a continuation
+to its authorized read and reject changes. Counts include all matching records
+and require separate admission. Keep construction of projected values local.
+Preserve existing SQL and model NULL rules. Validate with descending priorities,
+ties, disjoint intervals, missing points, invalid continuation and stale reads.
+
+An ordered membership indexes nonnegative positions in one immutable ordering.
+Disjoint groups preserve caller order across groups. Decode only complete,
+nonzero, unique words, maintain exact cardinality, and skip whole groups or
+words before enumerating a bounded page. Geographic pruning must bound the
+great-circle metric from below, including cells across the antimeridian.
+
+Swift 6.4.1 Embedded crashes during IR generation when specializing an
+escaping projection over a captured parameter pack. Provide checked overloads
+for one through four fields there. Unsupported arities must fail to compile.
+Keep the same Sendable values, decoding, column validation and execution on
+both paths. Check specialization with an invoked two-column constructor.

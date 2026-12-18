@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/1amageek/database-kit.git",
       "state" : {
-        "revision" : "678b70daee9ef9d72966f147d6e6bb4110a7da95",
-        "version" : "26.1026.0"
+        "revision" : "8066283fb0b2f65c60b1cdb398975fa50b46f8f1",
+        "version" : "26.1219.0"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/1amageek/storage-kit.git",
       "state" : {
-        "revision" : "80b796d8e0b3878e1deb2aa06d9edbb25a25fedd",
-        "version" : "26.1026.0"
+        "revision" : "bfae4f752f23a8a3eb734f95ba472ad70c44d5b9",
+        "version" : "26.1219.0"
       }
     },
     {
