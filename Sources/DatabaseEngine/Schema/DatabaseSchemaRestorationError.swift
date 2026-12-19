@@ -23,7 +23,7 @@ public enum DatabaseSchemaRestorationError: Error, Sendable, Equatable,
         case .missingIndexPhysicalFingerprint:
             return "Persisted schema generation has no index physical fingerprint"
         case .indexPhysicalFingerprintMismatch:
-            return "Configured physical index layout does not match the persisted schema generation"
+            return "Configured physical row or index layout does not match the persisted schema generation"
         case .missingExecutionRuntimeFingerprint:
             return "Persisted schema generation has no execution runtime fingerprint"
         case .executionRuntimeFingerprintMismatch:

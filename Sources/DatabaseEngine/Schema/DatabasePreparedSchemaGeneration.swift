@@ -2,7 +2,7 @@ import DatabaseKit
 import DatabaseTypes
 @_spi(DatabaseExecution) import DatabaseWire
 
-/// Validated index execution contract for one immutable schema generation.
+/// Validated physical storage and execution contract for one immutable schema generation.
 @_spi(DatabaseExecution)
 public struct DatabasePreparedSchemaGeneration: Sendable {
     public let indexPhysicalLayouts: [String: IndexPhysicalLayout]
@@ -59,6 +59,17 @@ public struct DatabasePreparedSchemaGeneration: Sendable {
                 }
                 try writer.writeString(name)
                 try writer.writeBytes(layout.fingerprint)
+            }
+            // Runtime identity changes may be republished on open. Storage
+            // authority changes require migration before any data access.
+            let authorities = runtimeConfiguration.entityRuntimes.scalarLayouts
+            if !authorities.isEmpty {
+                try writer.writeString("scalar-row-authorities-v1")
+                try writer.writeCount(authorities.count)
+                for layout in authorities {
+                    try writer.writeString(layout.name)
+                    try writer.writeString(layout.signature)
+                }
             }
             if !sqlIndexIdentities.isEmpty {
                 try writer.writeString("sql-index-generations")

@@ -21,6 +21,10 @@ public struct EntityRuntimeRegistry: Sendable {
         self.registrationsByEntityName = registered
     }
 
+    var scalarLayouts: [ScalarLayout] {
+        registrationsByEntityName.values.compactMap { $0.rowLayout }.sorted { $0.name < $1.name }
+    }
+
     public func registration(
         named entityName: String
     ) -> EntityRuntimeRegistration? {

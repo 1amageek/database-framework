@@ -25,6 +25,42 @@ private struct Warehouse {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ScalarAuthorityTests {
+    @Test func incompatibleStorageRequiresMigration() async throws {
+        for initial in [false, true] {
+            try await checkStorage(initial: initial)
+        }
+    }
+
+    private func checkStorage(initial: Bool) async throws {
+        let database = try SQLiteTestDatabase(prefix: "authority-switch")
+        defer { database.remove() }
+        let schema = try Schema(entities: [Warehouse.schemaEntity])
+        func open(_ rows: Bool) async throws -> DBContainer {
+            let model = try DatabaseFrameworkRuntime.entity(Warehouse.self)
+            let runtime = try DatabaseFrameworkRuntime.configuration(
+                executionIdentity: .init(identifier: "same", revision: 1),
+                entityRuntimes: [rows ? try model.storingRows() : model])
+            return try await DBContainer.open(for: schema, configuration: .file(database.path),
+                runtimeConfiguration: runtime, security: .testingDisabled)
+        }
+        let original = try await open(initial)
+        try await original.testBaseContext().withTransaction { transaction in
+            try await transaction.save(Warehouse(id: "kept", capacity: 42), precondition: .notExists)
+        }
+        await original.shutdown()
+        do {
+            let incompatible = try await open(!initial)
+            await incompatible.shutdown()
+            Issue.record("Reopened a different storage authority, initial rows: \(initial)")
+        } catch DatabaseSchemaRestorationError.indexPhysicalFingerprintMismatch {}
+        let restored = try await open(initial)
+        defer { await restored.shutdown() }
+        let saved = try await restored.testBaseContext().withTransaction(configuration: .readOnly) { tx in
+            try await tx.fetch(Warehouse.self, identifiedBy: "kept", consistency: .snapshot)
+        }
+        #expect(saved?.capacity == 42)
+    }
+
     enum Stop: Error { case rollback }
     @Test func saveSearchRollbackAndReopen() async throws {
         let database = try SQLiteTestDatabase(prefix: "scalar-authority")
