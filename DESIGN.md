@@ -1,5 +1,7 @@
 # database-framework
 
+> Model mapping, policy and query planning for relational stores follow [Version 2](../SPEC.md). The earlier keyspace representation applies to ordered stores.
+
 The approved [common access API](../database-client/Sources/DatabaseAccess/DESIGN.md)
 is consumed by the optional [DatabaseEmbedded adapter](Sources/DatabaseEmbedded/DESIGN.md).
 Only that adapter depends on the Client-owned DatabaseAccess product; Database,

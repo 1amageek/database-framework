@@ -2743,3 +2743,32 @@ extension DatabaseTransaction {
         }
     }
 }
+
+extension DatabaseTransaction {
+    func withSelection<Model: SelectionRecord, Block: SelectionBlock, Result: Sendable>(
+        _ type: Model.Type, owner: Block.Type, revision: String, limit: Int, creating: Bool = false,
+        inserting: [Model] = [],
+        operation: @Sendable (SelectionRelation) async throws -> Result
+    ) async throws -> Result {
+        try await performOperation { operationID in
+            let writing = creating || !inserting.isEmpty
+            try ensureActive(operationID, permitsMutation: writing)
+            guard !Block.hasDynamicDirectory, let entity = container.schema.entity(named: Block.persistableType),
+                  Model.permitsSelection(in: readPolicy.authorization) else { throw SelectionIndexError.accessDenied }
+            try readPolicy.authorizeList(entityName: Block.persistableType, limit: limit, offset: nil, orderBy: nil)
+            for model in inserting {
+                guard Model.permitsCreate(model, in: readPolicy.authorization) else { throw SelectionIndexError.accessDenied }
+            }
+            if creating {
+                _ = try await container.resolveDirectory(for: entity, transaction: storageAccess)
+            }
+            guard let directory = try await openSubspaces(for: owner) else { throw SelectionIndexError.incompleteIndex }
+            let prefix = directory.items.subspace(Model.persistableType).prefix
+            let scope = prefix.map { String($0, radix: 16) }.joined(separator: ".") + "|" + revision
+            let relation = SelectionRelation(scope: scope, storage: storageAccess)
+            let result = try await operation(relation)
+            try ensureActive(operationID, permitsMutation: writing)
+            return result
+        }
+    }
+}

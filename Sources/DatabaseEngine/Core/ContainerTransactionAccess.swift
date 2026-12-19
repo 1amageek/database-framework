@@ -194,3 +194,9 @@ final class ContainerTransactionAccess: TransactionAccess, Sendable
         transaction.requestVersionstamp()
     }
 }
+
+extension ContainerTransactionAccess {
+    func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        try await transaction.executeRelation(plan)
+    }
+}

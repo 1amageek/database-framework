@@ -221,3 +221,9 @@ final class ContainerTransaction: Transaction, Sendable
         try transaction.getCommittedVersion()
     }
 }
+
+extension ContainerTransaction {
+    func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        try await transaction.executeRelation(plan)
+    }
+}

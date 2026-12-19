@@ -80,3 +80,31 @@ escaping projection over a captured parameter pack. Provide checked overloads
 for one through four fields there. Unsupported arities must fail to compile.
 Keep the same Sendable values, decoding, column validation and execution on
 both paths. Check specialization with an invoked two-column constructor.
+
+## Immutable selection index
+
+A publisher can materialize a typed immutable record set and its derived
+blocks in an isolated store. The application declares interval, facet and
+point fields and authorizes their storage. The Engine compiles DatabaseKit
+predicates for these fields, orders by distance then stable publication
+ordinal, intersects exact memberships and resolves only requested ID blocks.
+Unsupported clauses fail before scanning. No global cache or mutable registration.
+A transaction owns its reader and scratch nodes. The caller owns admission
+and any revision-scoped read reuse. A committed seal follows every write.
+Unsealed generations are unreadable. Never mutate a sealed generation.
+
+| Verification | Required result |
+|---|---|
+| Typed selection and invalid clauses | Preserve gaps and tie order, reject unsupported input |
+| Reopen and page | Exact counts and bounded identifier retrieval |
+| Interrupted build | No exposed partial result |
+
+The publisher claims an empty block and model partition in a serializable
+transaction before writing any model. The claim also covers different
+revisions using the same partition. A rejected build leaves an existing
+generation unchanged. A failed builder owns its isolated target until the
+publisher discards it. An unsealed store is never resumed in place.
+
+Interval paths allow one split per bit of the signed 32-bit coordinate.
+The storage key prefix is independent of the split count. Reject a deeper
+node before visiting it, including when it shares a page with its parent.

@@ -123,7 +123,13 @@ public struct Query<T: Persistable>: Sendable {
         return copy
     }
 
-    /// Set maximum number of results
+    /// Order by geographic distance.
+    public func orderBy(_ distance: DistanceExpression<T>, _ order: SortOrder = .ascending) -> Self {
+        var copy = self
+        copy.sortDescriptors.append(SortDescriptor(distance: distance, order: order))
+        return copy
+    }
+
     public func limit(_ count: Int) -> Query<T> {
         var copy = self
         copy.fetchLimit = count
@@ -492,10 +498,10 @@ public struct QueryExecutor<T: Persistable>: Sendable {
         return copy
     }
 
-    /// Set maximum number of results
+    /// Order by geographic distance.
     public func orderBy(_ distance: DistanceExpression<T>, _ order: SortOrder = .ascending) -> Self {
         var copy = self
-        copy.query.sortDescriptors.append(SortDescriptor(distance: distance, order: order))
+        copy.query = query.orderBy(distance, order)
         return copy
     }
 

@@ -470,3 +470,15 @@ private struct RejectedReadVersionstamp: PendingTransactionVersionstamp {
         }
     }
 }
+
+extension ReadAuthorizedTransactionAccess {
+    func executeRelation(_ plan: RelationPlan) async throws -> [[RelationPlan.Value]] {
+        guard !plan.isMutation else { throw DatabaseReadTransactionError.mutationRequiresWriteAccess }
+        let operation = try beginScopeOperation?()
+        defer { operation?.end() }
+        try validate(operation: operation)
+        let result = try await resolveTransaction().executeRelation(plan)
+        try validate(operation: operation)
+        return result
+    }
+}
