@@ -16,11 +16,11 @@ struct SelectionRelation: Sendable {
     @discardableResult
     func run(_ table: RelationPlan.Table, _ action: RelationPlan.Action,
              _ filters: [Filter] = [], _ matching: [RelationPlan.Match] = [], ownerKeys: [Int64]? = nil,
-             spatial: RelationPlan.Spatial? = nil, offset: Int = 0) async throws -> [[Value]] {
+             spatial: RelationPlan.Spatial? = nil, offset: Int = 0, work: RelationWork? = nil) async throws -> [[Value]] {
         if Task.isCancelled { throw CancellationError() }
         return try await storage.executeRelation(.init(scope: scope, table: table, action: action,
                                                       filters: filters, matching: matching, ownerKeys: ownerKeys,
-                                                      spatial: spatial, offset: offset))
+                                                      spatial: spatial, offset: offset, work: work))
     }
 
     func create() async throws {

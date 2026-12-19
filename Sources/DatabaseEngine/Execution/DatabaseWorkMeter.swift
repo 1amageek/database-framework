@@ -39,6 +39,36 @@ public final class DatabaseWorkMeter: Sendable {
         self.deadline = nil
     }
 
+    /// The transaction serializes the two statements. Reserve the remaining
+    /// allowance before suspension so parallel operations cannot reuse it.
+    func withRelationWork<Result: Sendable>(
+        at stage: DatabaseWorkStage,
+        _ read: @Sendable (RelationWork) async throws -> Result
+    ) async throws -> Result {
+        try checkpoint(at: stage)
+        guard let monotonicClock, let deadline else { throw RelationPlan.Failure.unsupported }
+        let issued = state.withLock { current in
+            let units = budget.maximumWorkUnits - current.consumedWorkUnits
+            current.consumedWorkUnits += units
+            return units
+        }
+        let work = RelationWork(clock: monotonicClock, maximumUnits: issued, deadline: deadline)
+        defer {
+            let unused = issued - work.units
+            state.withLock { $0.consumedWorkUnits -= unused }
+        }
+        do {
+            let result = try await read(work)
+            try checkpoint(at: stage)
+            return result
+        } catch RelationWork.Failure.deadline {
+            throw DatabaseWorkLimitError.deadline(stage: stage)
+        } catch RelationWork.Failure.exhausted {
+            throw DatabaseWorkLimitError.maximumWorkUnits(stage: stage,
+                consumed: budget.maximumWorkUnits, requested: 1, maximum: budget.maximumWorkUnits)
+        }
+    }
+
     public func consume(
         _ workUnits: UInt64 = 1,
         at stage: DatabaseWorkStage

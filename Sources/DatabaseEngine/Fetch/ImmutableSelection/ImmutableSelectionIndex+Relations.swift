@@ -44,23 +44,31 @@ extension ImmutableSelectionIndex where Model: SelectionRecord {
 
     /// Offset is relative to the exact ordering of this sealed generation.
     public func spatialPage(_ query: IndexedSelection<Model>, offset: Int, limit: Int,
-                            in transaction: DatabaseTransaction) async throws -> (count: Int, ids: [String]) {
+                            in transaction: DatabaseTransaction, workMeter: DatabaseWorkMeter? = nil) async throws -> (count: Int, ids: [String]) {
         guard query.intervals == intervals, query.facets == facets, query.point == point,
               query.center != nil || query.bounds != nil, let range = query.range, !range.isEmpty,
               limit > 0, limit <= blockSize, offset >= 0 else { throw SelectionIndexError.unsupportedQuery }
+        let meter: DatabaseWorkMeter
+        if let workMeter { meter = workMeter } else { meter = await transaction.selectionMeter() }
+        try meter.checkpoint(at: .indexScan)
         let size = try await count(in: transaction)
         let spatial = RelationPlan.Spatial(latitude: 5, longitude: 6,
             center: query.center.map { ($0.latitude, $0.longitude) },
             radius: query.radius?.meters, bounds: query.bounds)
         return try await transaction.withSelection(Model.self, owner: Block.self, revision: revision, limit: limit) { relation in
             let matches = predicates(range, requiring: query.terms)
-            let total = try await relation.run(SelectionRelation.records, .count, [], matches, spatial: spatial)
+            let total = try await meter.withRelationWork(at: .aggregateInput) { work in
+                try await relation.run(SelectionRelation.records, .count, [], matches, spatial: spatial, work: work)
+            }
             guard total.count == 1, total[0].count == 1, case .integer(let count) = total[0][0],
                   count >= 0, count <= size else { throw SelectionIndexError.incompleteIndex }
             guard offset < count else { return (Int(count), []) }
-            let rows = try await relation.run(SelectionRelation.records, .select(fields: [0, 1], limit: limit),
-                                              [], matches, spatial: spatial, offset: offset)
+            let rows = try await meter.withRelationWork(at: .sortComparison) { work in
+                try await relation.run(SelectionRelation.records, .select(fields: [0, 1], limit: limit),
+                                              [], matches, spatial: spatial, offset: offset, work: work)
+            }
             guard rows.count == min(limit, Int(count) - offset) else { throw SelectionIndexError.incompleteIndex }
+            try meter.recordOutputRows(UInt32(rows.count))
             var ids = [String]()
             for row in rows {
                 guard row.count == 2, case .integer(let rank) = row[0], rank >= 0, rank < size,

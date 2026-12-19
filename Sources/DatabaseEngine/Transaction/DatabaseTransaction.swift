@@ -2745,6 +2745,11 @@ extension DatabaseTransaction {
 }
 
 extension DatabaseTransaction {
+    func selectionMeter() -> DatabaseWorkMeter {
+        if let active = checkpointWorkMeter ?? mutationJournal.workMeter { return active }
+        return DatabaseWorkMeter(budget: ExecutionBudget(), monotonicClock: container.monotonicClock)
+    }
+
     func withSelection<Model: SelectionRecord, Block: SelectionBlock, Result: Sendable>(
         _ type: Model.Type, owner: Block.Type, revision: String, limit: Int, creating: Bool = false,
         inserting: [Model] = [],
