@@ -1602,6 +1602,15 @@ private func makeCanonicalEntityIndex(
 }
 
 public struct EntityRuntimeRegistration: Sendable {
+    private(set) var rowLayout: ScalarLayout?
+
+    /// Use typed SQL rows in a new static directory generation. Existing keyed
+    /// items must be migrated before activating this registration.
+    public func storingRows() throws -> Self {
+        var registration = self
+        registration.rowLayout = try ScalarLayout(entity)
+        return registration
+    }
     public let entity: Schema.Entity
     package let compiledModelContract: Schema.Entity?
     /// Static adapter identity used to prove base-source grouping dependencies.

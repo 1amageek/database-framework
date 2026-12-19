@@ -12,7 +12,8 @@ public struct SelectedRows<Model: Persistable>: Sendable {
     let context: DatabaseContext
     let selection: Selection<Model>
 
-    public func page(size: Int, after cursor: QueryPageCursor? = nil, includeTotalCount: Bool = false)
+    public func page(size: Int, after cursor: QueryPageCursor? = nil, includeTotalCount: Bool = false,
+                     budget: ExecutionBudget = .init())
         async throws -> QueryPage<QueryRow> {
         let statement = selection.definition
         try QueryStructuralValidator.validate(statement)
@@ -45,9 +46,9 @@ public struct SelectedRows<Model: Persistable>: Sendable {
         }
         let source = QueryExecutor(context: context, query: query)
         return try await source.readPage(size: size, after: cursor, includeTotalCount: includeTotalCount,
-            continuing: true, columns: fields, sql: true) { row in
+            continuing: true, columns: fields, sql: true, budget: budget) { row in
             let values = try fields.map { field -> QueryValue in
-                guard let value = row.model.value(for: field) else { throw QueryPageError.invalidField(field) }
+                guard let value = row.value(for: field) else { throw QueryPageError.invalidField(field) }
                 return .primitive(value)
             }
             return QueryRow(values: values)

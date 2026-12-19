@@ -613,7 +613,16 @@ public final class DatabaseContext: Sendable {
     /// - `.cached`: Use cached read version if available (no time limit)
     /// - `.stale(N)`: Use cache only if younger than N seconds
     internal func fetch<T: Persistable>(_ query: Query<T>) async throws -> [T] {
-        try await withFetchedModelsInTransaction(query) { models, _ in
+        if try readPolicy().entityRuntime(named: T.persistableType)?.rowLayout != nil {
+            let source = QueryExecutor(context: self, query: query)
+            let result = try await source.readPage(size: query.fetchLimit ?? 4095, after: nil,
+                includeTotalCount: false, continuing: query.fetchLimit == nil, columns: []) {
+                try $0.decode(as: T.self)
+            }
+            guard result.nextCursor == nil else { throw QueryPageError.invalidSize }
+            return result.items
+        }
+        return try await withFetchedModelsInTransaction(query) { models, _ in
             models
         }
     }
@@ -947,6 +956,14 @@ public final class DatabaseContext: Sendable {
     /// - `.cached`: Use cached read version if available (no time limit)
     /// - `.stale(N)`: Use cache only if younger than N seconds
     internal func fetchCount<T: Persistable>(_ query: Query<T>) async throws -> Int {
+        if try readPolicy().entityRuntime(named: T.persistableType)?.rowLayout != nil {
+            guard query.fetchLimit == nil else { throw QueryPageError.conflictingWindow }
+            let source = QueryExecutor(context: self, query: query)
+            let page = try await source.readPage(size: 1, after: nil, includeTotalCount: true,
+                continuing: false, columns: [], countOnly: true) { _ in true }
+            guard let total = page.totalCount, let count = Int(exactly: total) else { throw QueryPageError.invalidSize }
+            return count
+        }
         return try await withDataOperation { [self] in
         // Check if type requires partition and validate
         if T.hasDynamicDirectory {

@@ -2163,6 +2163,13 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
         from subspaces: ResolvedSubspaces,
         consistency: TransactionReadConsistency
     ) async throws -> Model? {
+        if let layout = try entityRuntime(named: Model.persistableType).rowLayout {
+            let rows = ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            let identifier = try PersistableIdentifierKeyCodec.tuple(for: id)
+            guard let model = try await rows.existing(identifier) else { return nil }
+            try readPolicy.authorizeGet(model)
+            return try model.decode(as: Model.self)
+        }
         let key = subspaces.items
             .subspace(Model.persistableType)
             .pack(try PersistableIdentifierKeyCodec.tuple(for: id))

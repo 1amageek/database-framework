@@ -22,14 +22,14 @@ public struct ProjectedQuery<Model: Persistable, Output: Sendable>: Sendable {
             return try models.map { try project(PersistedModel($0)) }
         }
         let page = try await source.readPage(size: limit, after: nil, includeTotalCount: false,
-            continuing: false, columns: columns) { row in try project(row.model) }
+            continuing: false, columns: columns) { row in try project(row) }
         return page.items
     }
 
     public func page(size: Int, after cursor: QueryPageCursor? = nil, includeTotalCount: Bool = false)
         async throws -> QueryPage<Output> {
         try await source.readPage(size: size, after: cursor, includeTotalCount: includeTotalCount,
-            continuing: true, columns: columns) { row in try project(row.model) }
+            continuing: true, columns: columns) { row in try project(row) }
     }
 }
 

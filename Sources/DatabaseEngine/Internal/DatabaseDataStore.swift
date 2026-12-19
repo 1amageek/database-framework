@@ -2036,6 +2036,12 @@ package final class DatabaseDataStore: DataStore, Sendable {
         transaction: any TransactionAccess,
         snapshot: Bool = false
     ) async throws -> T? {
+        if let layout = try runtime(for: T.persistableType).rowLayout {
+            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            guard let model = try await rows.existing(identifier) else { return nil }
+            try readPolicy.authorizeGet(model)
+            return try model.decode(as: T.self)
+        }
         let key = itemKey(for: T.persistableType, id: identifier)
 
         let storage = self.container.itemStorageFactory.make(
@@ -2524,11 +2530,16 @@ package final class DatabaseDataStore: DataStore, Sendable {
         var oldCanonicalModel: PersistedModel?
         let existingRowPresent: Bool
 
-        if let oldData = try await storage.read(for: key) {
-            let previousCanonicalModel = try DataAccess.deserializePersistedModel(
-                oldData,
-                expectedEntity: persistableType
-            )
+        let previous: PersistedModel?
+        if let layout = runtime.rowLayout {
+            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            previous = try await rows.existing(idTuple, creating: true)
+        } else if let oldData = try await storage.read(for: key) {
+            previous = try DataAccess.deserializePersistedModel(oldData, expectedEntity: persistableType)
+        } else {
+            previous = nil
+        }
+        if let previousCanonicalModel = previous {
             let persistedPreviousModel = try runtime.canonicalized(
                 previousCanonicalModel
             )
@@ -2603,10 +2614,12 @@ package final class DatabaseDataStore: DataStore, Sendable {
         transaction: any TransactionAccess,
         workMeter: DatabaseWorkMeter? = nil
     ) async throws {
-        try await prepared.storage.write(
-            prepared.result.encodedValue,
-            for: prepared.key
-        )
+        if let layout = prepared.runtime.rowLayout {
+            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            try await rows.write(prepared.result.canonicalModel, replacing: prepared.result.previousCanonicalModel != nil)
+        } else {
+            try await prepared.storage.write(prepared.result.encodedValue, for: prepared.key)
+        }
         try await indexMaintenanceService.updateIndexesUntyped(
             runtime: prepared.runtime,
             oldModel: prepared.result.previousCanonicalModel,
@@ -2814,7 +2827,16 @@ package final class DatabaseDataStore: DataStore, Sendable {
             transaction: transaction,
             blobsSubspace: blobsSubspace
         )
-        guard let existingData = try await storage.read(for: key) else {
+        let previous: PersistedModel?
+        if let layout = runtime.rowLayout {
+            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            previous = try await rows.existing(idTuple)
+        } else if let bytes = try await storage.read(for: key) {
+            previous = try DataAccess.deserializePersistedModel(bytes, expectedEntity: persistableType)
+        } else {
+            previous = nil
+        }
+        guard let canonicalModel = previous else {
             try Self.evaluateWritePrecondition(
                 precondition,
                 existingRowPresent: false,
@@ -2823,10 +2845,6 @@ package final class DatabaseDataStore: DataStore, Sendable {
             )
             return nil
         }
-        let canonicalModel = try DataAccess.deserializePersistedModel(
-            existingData,
-            expectedEntity: persistableType
-        )
         let persistedModel = try runtime.canonicalized(canonicalModel)
         try Self.evaluateWritePrecondition(
             precondition,
@@ -2877,7 +2895,12 @@ package final class DatabaseDataStore: DataStore, Sendable {
         try await SQLIndexRuntime.maintain(oldModel: prepared.persistedModel, newModel: nil,
             catalog: readPolicy.sqlCatalog.catalog, physicalSchema: readPolicy.schema,
             storeSubspace: subspace, container: container, transaction: transaction, workMeter: workMeter)
-        try await prepared.storage.delete(for: prepared.key)
+        if let layout = prepared.runtime.rowLayout {
+            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            try await rows.remove(prepared.identifier)
+        } else {
+            try await prepared.storage.delete(for: prepared.key)
+        }
     }
 
     private func runtime(

@@ -6,15 +6,15 @@ extension QueryExecutor {
     public func page(size: Int, after cursor: QueryPageCursor? = nil, includeTotalCount: Bool = false)
         async throws -> QueryPage<T> {
         try await readPage(size: size, after: cursor, includeTotalCount: includeTotalCount,
-            continuing: true, columns: []) { try DataAccess.deserialize($0.bytes) }
+            continuing: true, columns: []) { try $0.decode(as: T.self) }
     }
 
     func readPage<Output: Sendable>(
         size: Int, after cursor: QueryPageCursor?, includeTotalCount: Bool,
-        continuing: Bool, columns: [FieldIdentity], sql: Bool = false,
-        transform: @escaping @Sendable (OrderedCandidate) throws -> Output
+        continuing: Bool, columns: [FieldIdentity], sql: Bool = false, budget: ExecutionBudget = .init(),
+        countOnly: Bool = false,
+        transform: @escaping @Sendable (PersistedModel) throws -> Output
     ) async throws -> QueryPage<Output> {
-        let budget = ExecutionBudget()
         guard size > 0, size <= budget.maximumRows else { throw QueryPageError.invalidSize }
         guard !continuing || (query.fetchLimit == nil && query.fetchOffset == nil) else {
             throw QueryPageError.conflictingWindow
@@ -53,13 +53,40 @@ extension QueryExecutor {
         try policy.authorizeFields(.init(fieldsByEntity: [T.persistableType: required]))
         return try await context.withTransaction(requiredAccess: .read, configuration: .readOnly) { transaction in
             let access = transaction.storageAccess
-            let version = access.capabilities.readVersion ? try await access.getReadVersion() : nil
-            if let cursor, cursor.position != version || cursor.domain !== access.transactionDomain { throw QueryPageError.invalidCursor }
+            let rowLayout = policy.entityRuntime(named: T.persistableType)?.rowLayout
+            let version = rowLayout == nil && access.capabilities.readVersion ? try await access.getReadVersion() : nil
+            if let cursor, (rowLayout == nil && cursor.position != version) || cursor.domain !== access.transactionDomain { throw QueryPageError.invalidCursor }
             let path = query.partitionBinding ?? DirectoryPath<T>()
             guard let store = try await context.container.readStore(for: T.self, path: path,
                 readPolicy: policy, transaction: access) else {
                 guard cursor == nil else { throw QueryPageError.invalidCursor }
                 return QueryPage(items: [], totalCount: includeTotalCount ? 0 : nil, nextCursor: nil)
+            }
+            if let layout = rowLayout {
+                guard !policy.requiresPerEntityReadAuthorization, query.forcedIndex == nil,
+                      query.fetchOffset == nil, order.isEmpty || (order.count == 1 &&
+                        order[0].fieldName == "id" && order[0].distance == nil && order[0].order == .ascending),
+                      size < 4096 else { throw QueryPageError.unsupportedSelection }
+                let rows = ScalarRows(layout, items: store.itemSubspace, transaction: access)
+                let filters = try layout.filters(query.predicates)
+                let selected = try columns.map(layout.column)
+                guard let stamp = try await rows.revision() else {
+                    guard cursor == nil else { throw QueryPageError.invalidCursor }
+                    return QueryPage(items: [], totalCount: includeTotalCount ? 0 : nil, nextCursor: nil)
+                }
+                if let cursor, cursor.key != stamp { throw QueryPageError.invalidCursor }
+                let page = try await rows.page(filters: filters, selected: selected, size: size, after: cursor,
+                    continuing: continuing, includeTotalCount: includeTotalCount, countOnly: countOnly, meter: meter)
+                var next: QueryPageCursor?
+                if let last = page.last {
+                    next = QueryPageCursor(sql: sql, fingerprint: fingerprint, fields: columns, position: 0,
+                        domain: access.transactionDomain, generation: policy.schemaGeneration,
+                        runtime: policy.schemaLease.executionRuntimeFingerprint, authorization: policy.authorization,
+                        key: stamp, values: [.string(last)], offset: (cursor?.offset ?? 0) + page.items.count)
+                }
+                let output = try page.items.map(transform)
+                try meter.checkpoint(at: .resultMaterialization)
+                return QueryPage(items: output, totalCount: page.total, nextCursor: next)
             }
             let seek = order.isEmpty && !includeTotalCount ? cursor?.key : nil
             var retained = OrderedCandidates(order: order, meter: meter, capacity: size)
@@ -95,7 +122,7 @@ extension QueryExecutor {
                     key: last.key, values: last.values, offset: (cursor?.offset ?? 0) + rows.count)
             }
             try meter.recordOutputRows(UInt32(rows.count))
-            let output = try rows.map(transform)
+            let output = try rows.map { try transform($0.model) }
             try meter.checkpoint(at: .resultMaterialization)
             return QueryPage(items: output, totalCount: includeTotalCount ? count : nil, nextCursor: next)
         }
