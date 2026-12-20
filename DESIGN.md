@@ -464,3 +464,15 @@ child ordinal, then passes generation-local placements to StoragePublication.
 The active database never receives the independent offline oracle build.
 Compare retained records, reorders, changed children and reversals with
 full selection results before granting visibility.
+
+SelectionPublication assigns a compact list of monotone intervals from
+verified source positions to current ranks. A stored posting keeps its
+physical identity. The reader derives the requested identity and mapped
+membership only when every encoded field is reproducible. The same checked
+projection runs during offline comparison and at the serving boundary.
+Invalid checksums and unsupported descriptors fail before visibility.
+The indexed ID page is an ordered projection over member IDs. Reuse an
+unchanged page directly. Reconstruct interior displaced windows from the
+normalized identity run using the original record as a schema template.
+A partial boundary, a changed member or a change of shape uses a direct
+entry. Verify that decoding every resulting page matches the target bytes.
