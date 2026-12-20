@@ -11,9 +11,18 @@ public struct WindowCoverage {
     public init(days: Range<Int>, group: String?, flag: Bool, bounds: [Double]?,
                 center: (Double,Double)?, radius: Double?, lanes: [String], longestPeriod:Int? = nil,
                 limit: Int = 30, offset: Int = 0, seed: UInt32? = nil, multiple:Bool? = nil) {
+        if center != nil || bounds != nil || radius != nil {
+            let query = SpatialSelection(days:days,group:group,flag:flag,bounds:bounds,center:center,radius:radius)
+            if let seed {
+                (statement,arguments) = query.rotatedPage(seed:seed,lanes:lanes,limit:limit)
+            } else {
+                statement = query.page(limit:limit,offset:offset,single:multiple == false)
+                arguments = query.arguments
+            }
+            return
+        }
         var args = [String(days.lowerBound),String(days.upperBound-1)]
         func field(_ index:Int) -> String { "json_extract(items,'$[0]['||pos||'][\(index)]')" }
-        let spatial = SelectionWindow.spatial(latitude:field(3),longitude:field(4),bounds:bounds,center:center,radius:radius,args:&args)
         let low = "CAST(?1 AS INTEGER)", high = "CAST(?2 AS INTEGER)"
         var clauses = ["pos<json_array_length(items,'$[0]')"]
         if let group {
@@ -23,36 +32,20 @@ public struct WindowCoverage {
         if flag { clauses.append(field(2)+"=1") }
         clauses.append(field(5)+"<="+high+" AND "+field(6)+">="+low)
         clauses.append("("+field(7)+"=1 OR "+field(5)+">="+low+" OR "+field(6)+"<="+high+" OR EXISTS(SELECT 1 FROM periods WHERE id="+field(0)+" AND first<="+high+" AND last>="+low+"))")
-        clauses += spatial.0
         let width = longestPeriod.map { String($0) } ?? "(SELECT span FROM ("+Self.span+"))"
         let available = days.isEmpty ? "0" : multiple == false ? "1" : "EXISTS(SELECT 1 FROM periods INDEXED BY active_periods WHERE first BETWEEN "+low+"-"+width+" AND "+high+")"
         let predicate = clauses.joined(separator:" AND ")
         let source = Self.orderedSource(multiple)
-        let facts = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+spatial.1+" AS km,a,b,pos FROM ("+source+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
+        let facts = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,0 AS km,a,b,pos FROM ("+source+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
         let take = String(max(0,limit))
         let skip = String(max(0,offset))
         let positions = Self.indices(max(1,min(30,limit)), "i")
         if let seed, !lanes.isEmpty && center == nil {
             statement = Self.rotated(facts,seed:seed,lanes:lanes,limit:take,args:&args)
-        } else if let seed {
-            let located = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+spatial.1+" AS km,a,b,pos FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
-            statement = SelectionWindow.rotation(located, order:"km,a,b,pos", seed:seed, lanes:lanes, limit:limit, args:&args)
         } else if multiple != false {
-            // OFFSET 0 preserves the candidate coroutine. All histogram
-            // bins then consume the same computed distance for each row.
             let packed = " FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
-            let measurements = "SELECT "+spatial.1+" AS km"+packed+" LIMIT -1 OFFSET 0"
             let statistics: String
-            if center != nil {
-                // Powers of two cover the sphere. A bin with at least
-                // offset + limit matches contains the entire requested page.
-                // Retain the boundary itself so that ties remain exact.
-                let thresholds = (0..<15).map { String(1 << $0) }
-                let cut = thresholds.map { upper in
-                    "WHEN count(*) FILTER(WHERE km<="+upper+")>="+skip+"+"+take+" THEN "+upper
-                }.joined(separator:" ")
-                statistics = "SELECT count(*) AS total,min(km) AS lo,max(km) AS hi,CASE "+cut+" ELSE max(km) END AS cutoff FROM ("+measurements+")"
-            } else if group == nil && !flag && bounds == nil && radius == nil {
+            if group == nil && !flag {
                 statistics = """
                 SELECT coalesce(sum(CASE WHEN json_extract(items,'$[3]')=1
                     AND json_extract(items,'$[1]')<=\(high) AND json_extract(items,'$[2]')>=\(low)
@@ -65,35 +58,20 @@ public struct WindowCoverage {
             }
             let slice = " LIMIT "+take+" OFFSET "+skip
             let head = "(SELECT jsonb_group_array(id) FROM (SELECT id FROM ("+facts+")"+slice+"))"
-            let selected: String
-            if let center {
-                // Great-circle distance bounds the latitude difference.
-                // Widen the prefilter slightly to keep boundary ties.
-                args.append(String(center.0))
-                let latitude = "CAST(?"+String(args.count)+" AS REAL)"
-                let band = "abs("+field(3)+"-"+latitude+")<=cutoff*180.0/(6371*pi())+0.00000001"
-                let candidates = "SELECT "+field(0)+" AS id,"+spatial.1+" AS km,a,b,pos FROM ("+OrderedLeaves.windows +
-                    ") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+band+" AND "+predicate+" LIMIT -1 OFFSET 0"
-                let ranked = "SELECT id FROM ("+candidates+") WHERE km<=cutoff ORDER BY km,a,b,pos"+slice
-                selected = "CASE WHEN lo=hi THEN "+head+" ELSE (SELECT jsonb_group_array(id) FROM ("+ranked+")) END"
-            } else {
-                selected = head
-            }
             statement = """
             SELECT json_extract(ids,'$['||i||']') AS id,total FROM (
-              SELECT total,\(selected) AS ids FROM (
+              SELECT total,\(head) AS ids FROM (
                 \(statistics) LIMIT CASE WHEN \(available) THEN 1 ELSE 0 END
               ) WHERE total>\(skip) LIMIT -1 OFFSET 0
             ) CROSS JOIN \(positions) WHERE i<\(take) AND i<total-\(skip)
             """
         } else {
-            let indices = " FROM ("+Self.pageIndex(facts,spatial:center != nil,offset:skip,limit:take)+") CROSS JOIN "+positions
-            statement = "SELECT json_extract(ids,'$['||(i+base)||']') AS id,total"+indices+" WHERE i<"+take+" AND i<total-"+skip
+            statement = "SELECT json_extract(ids,'$['||(i+"+skip+")||']') AS id,total FROM (SELECT jsonb_group_array(id) AS ids,count(*) AS total FROM ("+facts+")) CROSS JOIN "+positions+" WHERE i<total-"+skip
         }
         arguments = args
     }
 
-    private static func indices(_ count:Int,_ name:String) -> String {
+    static func indices(_ count:Int,_ name:String) -> String {
         let values = (0..<count).map { "("+String($0)+")" }.joined(separator:",")
         return "(SELECT column1 AS "+name+" FROM (VALUES "+values+"))"
     }
@@ -119,35 +97,33 @@ public struct WindowCoverage {
         """
     }
 
-    private static func pageIndex(_ facts:String,spatial:Bool,offset:String,limit:String) -> String {
-        let natural = "jsonb_group_array(id) AS keys,count(*) AS total"
-        if !spatial {
-            return "SELECT jsonb_group_array(id) AS ids,count(*) AS total,"+offset+" AS base FROM ("+facts+")"
-        }
+    static func pageIndex(_ facts:String,offset:String,limit:String) -> String {
+        let natural = "jsonb_group_array(id) AS keys,jsonb_group_array(ordering) AS orders,count(*) AS total"
         // Small sets stay in a bounded SQL value. For extensive searches use
         // SQLite's sorter. Equal distances retain the ordered source sequence.
         // Distances lie in [0, pi * 6371]. The fixed width scientific
         // notation preserves binary64 round trips. Slice bytes, avoiding a
         // JSON path walk from the beginning for every comparison.
-        let slots = 256
+        let slots = 600
         let x = "CAST(substr(dist,x*24+1,24) AS REAL)"
         let y = "CAST(substr(dist,y*24+1,24) AS REAL)"
         return """
         SELECT total,0 AS base,CASE
-          WHEN lo=hi THEN (SELECT jsonb_group_array(json_extract(keys,'$['||(i+\(offset))||']'))
+          WHEN total=1 THEN (SELECT jsonb_group_array(json_extract(keys,'$['||(i+\(offset))||']'))
             FROM \(indices(30,"i")) WHERE i<\(limit) AND i<total-\(offset))
           WHEN total<=\(slots) THEN (
             SELECT jsonb_group_array(json_extract(selected,'$."'||(i+\(offset))||'"'))
             FROM (
               SELECT jsonb_group_object(CAST((
                 SELECT count(*) FROM (SELECT 1 FROM \(indices(slots,"y")) WHERE y<total
-                  AND (\(y),y)<(\(x),x) LIMIT \(limit)+\(offset))
+                  AND (\(y),json_extract(orders,'$['||y||']'),json_extract(keys,'$['||y||']'))
+                      <(\(x),json_extract(orders,'$['||x||']'),json_extract(keys,'$['||x||']')) LIMIT \(limit)+\(offset))
               ) AS TEXT),json_extract(keys,'$['||x||']')) AS selected
               FROM \(indices(slots,"x")) WHERE x<total
             ) CROSS JOIN \(indices(30,"i")) WHERE i<\(limit) AND i<total-\(offset)
           )
           ELSE (SELECT jsonb_group_array(json_extract(keys,'$['||k||']')) FROM (
-            SELECT key AS k,CAST(substr(dist,key*24+1,24) AS REAL) AS distance FROM json_each(keys) ORDER BY distance,key LIMIT \(limit) OFFSET \(offset)
+            SELECT key AS k,CAST(substr(dist,key*24+1,24) AS REAL) AS distance,json_extract(orders,'$['||key||']') AS ord FROM json_each(keys) ORDER BY distance,ord,value LIMIT \(limit) OFFSET \(offset)
           ))
         END AS ids FROM (SELECT \(natural),CAST(group_concat(printf('%!24.17e',km),'') AS BLOB) AS dist,min(km) AS lo,max(km) AS hi FROM (\(facts))) LIMIT -1 OFFSET 0
         """

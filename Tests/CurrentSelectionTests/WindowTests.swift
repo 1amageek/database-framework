@@ -1,7 +1,7 @@
 import RelationStore
 import Testing
 import Foundation
-@testable import CurrentSelection
+@_spi(Verification) @testable import CurrentSelection
 
 @Test func orderedSpatialWindowKeepsOneMemberPerMatch() throws {
     let db = try RelationStore(path: ":memory:")
@@ -9,7 +9,7 @@ import Foundation
     try db.perform("INSERT INTO members VALUES('a','0','g',1,35,139),('z','1','g',1,34,139),('b','0','g',1,35,139),('c','2','g',0,50,140)")
     try db.perform("INSERT INTO periods SELECT id,0,1,3 FROM members")
     try db.perform("INSERT INTO periods VALUES('a',1,2,3)")
-    let window = SelectionWindow(days: 2..<4,terms: [],bounds: nil,center: (34,139),radius: 150)
+    let window = SelectionWindow(days: 2..<4,terms: [],bounds: nil,center: (34,139),radius: 150,reference:true)
     let rows = try db.rows(window.page(limit: 2,offset: 0),window.arguments.map(RelationStore.Value.text),limit: 2)
     #expect(rows.map { $0[0] } == [.text("z"),.text("a")])
     #expect(rows.first?.last == .integer(3))
@@ -102,7 +102,7 @@ import Foundation
     try store.save(Array(members.reversed()),deleting:[])
     let db = store.database
     for center:(Double,Double)? in [nil,(34.1,139)] {
-        let window = SelectionWindow(days:4..<6,terms:[],bounds:nil,center:center,radius:nil)
+        let window = SelectionWindow(days:4..<6,terms:[],bounds:nil,center:center,radius:nil,reference:true)
         for offset in [0,30,120,150] {
             let expected = try db.rows(window.page(limit:30,offset:offset),window.arguments.map(RelationStore.Value.text),limit:30)
             for multiple in [true,false] {
@@ -139,7 +139,7 @@ import Foundation
         let extent = try db.rows(WindowCoverage.span,limit:1)
         #expect(extent.first?.last == .integer(count == 280 ? 0 : 1))
         for center:(Double,Double)? in [nil,(34.1,139)] {
-            let window = SelectionWindow(days:2..<5,terms:[],bounds:nil,center:center,radius:nil)
+            let window = SelectionWindow(days:2..<5,terms:[],bounds:nil,center:center,radius:nil,reference:true)
             let expected = try db.rows(window.page(limit:19,offset:260),window.arguments.map(RelationStore.Value.text),limit:19)
             let query = WindowCoverage(days:2..<5,group:nil,flag:false,bounds:nil,center:center,radius:nil,
                                        lanes:[],limit:19,offset:260,multiple:count>280)
@@ -147,4 +147,56 @@ import Foundation
             #expect(rows == expected)
         }
     }
+}
+
+@Test func spatialPagesSeekBeforeFiltering() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let db = store.database
+    let rows = (0..<740).map { i in
+        SelectionMember(id:"p"+String(i),order:"z",group:"g",flag:true,
+            latitude:i<700 ? -60:43,longitude:i%2 == 0 ? 179.9 : -179.9,intervals:[1...2,8...9],terms:[])
+    }
+    try store.save(rows,deleting:[])
+    for radius:Double? in [nil,150] {
+        let query = WindowCoverage(days:1..<2,group:"g",flag:true,bounds:[179,42,-179,44],
+            center:(43,180),radius:radius,lanes:[],multiple:true)
+        let args = query.arguments.map(RelationStore.Value.text)
+        let result = try db.rows(query.statement,args,limit:30)
+        #expect(result.count == 30 && result.first?.last == .integer(40))
+        let plan = try db.rows("EXPLAIN QUERY PLAN "+query.statement,args,limit:500)
+        let text = String(describing:plan)
+        #expect(text.contains("SEARCH spatial_blocks"))
+        #expect(!text.contains("SCAN window_pages"))
+    }
+}
+
+@Test func spatialCountAndOrderFollowCorrectionsAndWithdrawal() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    func member(_ id:String,_ lat:Double?,_ lon:Double?,_ order:String) -> SelectionMember {
+        SelectionMember(id:id,order:order,group:"g",flag:true,latitude:lat,longitude:lon,intervals:[2...4,7...10],terms:["rare"])
+    }
+    let db = store.database
+    func check(_ expected:[String]) throws {
+        let query = SelectionWindow(days:3..<4,terms:["rare"],bounds:[170,70,-170,90],center:(89,180),radius:500)
+        let args = query.arguments.map(RelationStore.Value.text)
+        for sql in [query.total,query.page(limit:10,offset:0),query.counts(first:3,last:3)] {
+            let plan = try db.rows("EXPLAIN QUERY PLAN "+sql,args,limit:500)
+            #expect(String(describing:plan).contains("SEARCH spatial_blocks USING PRIMARY KEY"))
+        }
+        #expect(try db.rows(query.total,args,limit:1) == [[.integer(Int64(expected.count))]])
+        let page = try db.rows(query.page(limit:10,offset:0),args,limit:10)
+        #expect(page.map { $0[0] } == expected.map(RelationStore.Value.text))
+        let summary = try db.rows(query.counts(first:3,last:3),args,limit:1)
+        #expect(summary == (expected.isEmpty ? [] : [[.integer(3),.text("g"),.integer(Int64(expected.count))]]))
+    }
+    try store.save([member("a",88,-179,"a"),member("b",nil,nil,"b")],deleting:[])
+    try check(["a"])
+    try store.save([member("a",0,1,"c"),member("b",88,179,"d")],deleting:[])
+    try check(["b"])
+    try store.save([member("a",88,179,"e")],deleting:[])
+    try check(["b","a"])
+    try store.save([member("b",nil,nil,"a")],deleting:["a"])
+    try check([])
 }

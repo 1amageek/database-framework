@@ -4,7 +4,6 @@ public enum SelectionRelations {
     public static var schema: [String] { [
         "CREATE TABLE members(id TEXT PRIMARY KEY, ordering TEXT NOT NULL, category TEXT NOT NULL, flag INTEGER NOT NULL CHECK(flag IN (0,1)), latitude REAL, longitude REAL, CHECK((latitude IS NULL)=(longitude IS NULL)), CHECK(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)) STRICT, WITHOUT ROWID",
         "CREATE INDEX ordered_members ON members(ordering,id)",
-        "CREATE INDEX located_members ON members(latitude,longitude) WHERE latitude IS NOT NULL",
         "CREATE TABLE periods(id TEXT REFERENCES members(id) ON DELETE CASCADE, ordinal INTEGER, first INTEGER NOT NULL, last INTEGER NOT NULL, CHECK(first BETWEEN 0 AND 99999999 AND last BETWEEN first AND 99999999), PRIMARY KEY(id,ordinal)) STRICT, WITHOUT ROWID",
         "CREATE INDEX widest_period ON periods(last-first)",
         "CREATE INDEX active_periods ON periods(first,last)",

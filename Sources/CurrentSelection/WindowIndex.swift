@@ -20,7 +20,7 @@ enum WindowIndex {
         """
     }
     static var contents: String {
-        summarized("(SELECT json_group_array(json(fact) ORDER BY j.key) FROM json_each(NEW.entries) j CROSS JOIN window_facts f ON f.id=json_extract(j.value,'$[1]'))")
+        summarized("(SELECT json_group_array(json(fact) ORDER BY pos) FROM "+OrderedLeaves.windowPositions+" CROSS JOIN window_facts f ON f.id=json_extract(NEW.entries,'$['||pos||'][1]') WHERE pos<json_array_length(NEW.entries))")
     }
     static var replacement: String {
         summarized("json_set(json_extract(items,'$[0]'),'$['||(SELECT key FROM json_each(items,'$[0]') WHERE json_extract(value,'$[0]')=NEW.id)||']',json(NEW.fact))")
@@ -39,5 +39,27 @@ enum WindowIndex {
     }
     static var group: String {
         "INSERT INTO document_groups SELECT id,json_group_object(name,json(body)) FROM payloads WHERE id=?1 AND name IN (SELECT name FROM document_keys) GROUP BY id ON CONFLICT(id) DO UPDATE SET documents=excluded.documents WHERE documents<>excluded.documents"
+    }
+}
+
+extension WindowIndex {
+    static var spatialStorage: [String] {
+        let source = "SELECT json_insert(f.fact,'$[#]',m.ordering) AS point FROM window_facts f JOIN members m ON m.id=f.id"
+        let add = SpatialBlocks.insert(latitude:"NEW.latitude",longitude:"NEW.longitude",id:"NEW.id",
+            point:"(SELECT json_insert(fact,'$[#]',NEW.ordering) FROM window_facts WHERE id=NEW.id)")
+        let drop = SpatialBlocks.remove(latitude:"OLD.latitude",longitude:"OLD.longitude",id:"OLD.id")
+        let change = SpatialBlocks.remove(latitude:"OLD.fact->>3",longitude:"OLD.fact->>4",id:"OLD.id")
+        let replacement = SpatialBlocks.insert(latitude:"NEW.fact->>3",longitude:"NEW.fact->>4",id:"NEW.id",
+            point:"json_insert(NEW.fact,'$[#]',(SELECT ordering FROM members WHERE id=NEW.id))")
+        return SpatialBlocks.schema + [
+            SpatialBlocks.populate(from:source),
+            "CREATE TRIGGER locate_member AFTER INSERT ON members WHEN NEW.latitude IS NOT NULL BEGIN "+add+" END",
+            "CREATE TRIGGER drop_location AFTER DELETE ON members WHEN OLD.latitude IS NOT NULL BEGIN "+drop+" END",
+            "CREATE TRIGGER reorder_location AFTER UPDATE OF ordering ON members WHEN NEW.ordering<>OLD.ordering AND NEW.latitude IS NOT NULL BEGIN " +
+                SpatialBlocks.remove(latitude:"NEW.latitude",longitude:"NEW.longitude",id:"NEW.id")+add+" END",
+            "CREATE TRIGGER move_location AFTER UPDATE ON window_facts WHEN OLD.fact->>3 IS NOT NULL AND NEW.fact->>3 IS NOT NULL BEGIN "+change+replacement+" END",
+            "CREATE TRIGGER clear_location AFTER UPDATE ON window_facts WHEN OLD.fact->>3 IS NOT NULL AND NEW.fact->>3 IS NULL BEGIN "+change+" END",
+            "CREATE TRIGGER place_location AFTER UPDATE ON window_facts WHEN OLD.fact->>3 IS NULL AND NEW.fact->>3 IS NOT NULL BEGIN "+replacement+" END"
+        ]
     }
 }

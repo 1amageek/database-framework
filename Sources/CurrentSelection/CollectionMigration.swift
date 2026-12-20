@@ -34,7 +34,7 @@ extension SelectionStore {
                 }
                 let count = try database.rows("SELECT count(*) FROM members",limit: 1)
                 guard count == [[.integer(Int64(head.size))]] else { throw Failure.corrupt }
-                for statement in OrderedLeaves.tables + WindowIndex.schema + [WindowIndex.importFacts] + WindowIndex.triggers + [OrderedLeaves.populate] + OrderedLeaves.maintenance {
+                for statement in OrderedLeaves.tables + WindowIndex.schema + [WindowIndex.importFacts] + WindowIndex.spatialStorage + WindowIndex.triggers + [OrderedLeaves.populate] + OrderedLeaves.maintenance {
                     try database.perform(statement)
                 }
                 for (id,values) in documents {

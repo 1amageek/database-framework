@@ -505,7 +505,7 @@ distance uses the same 6371 km sphere as the relation planner. A member
 matching two periods occurs once. Identifiers and order break ties. Return
 a bounded page plus its total and read only the requested document keys.
 
-Broad date and spatial windows use the current covering projection inside
+Broad date windows use the current covering projection inside
 SQLite. The database evaluates gap, flag, bounds and radius predicates, counts
 each member once and orders by distance then binary upper fence and position.
 For rotation, take the earliest appearance in either the original or rotated
@@ -518,14 +518,18 @@ transactional projection maintenance and physical read ceilings.
 Read maximum period width and the multiple-batch flag together under the
 current revision. Omitted hints select the general plan. The one-batch
 plan is valid only with that revision's extent and has at most 12 fences.
-Rank at most 256 distances with a bounded count of preceding pairs in
-SQLite. Stop counting at the end of the requested slice. Larger sets use
-SQLite ordering. For multiple batches count on the packed index and seek
-the page through ordered fences. Dense counts use the maintained coverage
-summary. All intermediate values belong to one SQL statement.
+Use the covering summary for dense counts and ordered fences for page seeks.
 
-For dispersed distances, count the full predicate once while deriving a
-conservative upper bound on the last required distance. Sorting only
-members within the inclusive bound preserves totals, ties and later pages.
-When no smaller bound is sufficient the full matching range remains valid.
-The caller receives neither the distance distribution nor intermediate keys.
+### Spatial pages
+Apply the spatial access contract in the workspace SPEC before unpacking events.
+Bounds narrow the physical range. All exact predicates run inside SQL. Distance
+bands grow until the page is complete. A point outside a band cannot outrank
+a result within its radius since great-circle distance bounds latitude change.
+Count uses the same membership predicate, independent of the page cutoff.
+
+For geographic requests the spatial extent is determined in the same snapshot.
+A single block contains at most 600 points. Small slices use bounded rank
+comparisons, and the general plan uses SQL ordering over the inclusive search
+radius. When all members are located, eligible and coincident, the ordered
+index already gives the correct tie order. Edited blocks without a valid
+coverage summary require exact evaluation in the database.

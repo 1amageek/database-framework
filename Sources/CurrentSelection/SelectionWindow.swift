@@ -3,8 +3,22 @@
 public struct SelectionWindow: Sendable {
     public let arguments: [String]
     private let selection: String
+    private let geography: SpatialSelection?
     public init(days: Range<Int>, terms: [String], bounds: [Double]?,
                 center: (Double,Double)?, radius: Double?) {
+        self.init(days:days,terms:terms,bounds:bounds,center:center,radius:radius,reference:false)
+    }
+
+    @_spi(Verification)
+    public init(days:Range<Int>, terms:[String], bounds:[Double]?, center:(Double,Double)?, radius:Double?, reference:Bool) {
+        if !reference && (center != nil || bounds != nil || radius != nil) {
+            let geo = SpatialSelection(days:days,group:nil,flag:false,bounds:bounds,center:center,radius:radius,labels:terms)
+            geography = geo
+            arguments = geo.arguments
+            selection = geo.members
+            return
+        }
+        geography = nil
         var args = [String(days.lowerBound),String(days.upperBound-1)]
         let spatial = SelectionWindow.spatial(latitude:"m.latitude",longitude:"m.longitude",bounds:bounds,center:center,radius:radius,args:&args)
         var clauses = spatial.0
@@ -24,9 +38,10 @@ public struct SelectionWindow: Sendable {
         arguments = args
     }
     public func page(limit: Int, offset: Int) -> String {
-        "SELECT id,count(*) OVER () AS total FROM ("+selection+") ORDER BY km,ordering,id LIMIT \(max(0,limit)) OFFSET \(max(0,offset))"
+        if let geography { return geography.page(limit:limit,offset:offset) }
+        return "SELECT id,count(*) OVER () AS total FROM ("+selection+") ORDER BY km,ordering,id LIMIT \(max(0,limit)) OFFSET \(max(0,offset))"
     }
-    public var total: String { "SELECT count(*) AS total FROM ("+selection+")" }
+    public var total: String { geography?.total ?? "SELECT count(*) AS total FROM ("+selection+")" }
 
     public func rotatedPage(seed: UInt32, lanes: [String], limit: Int) -> (statement: String, arguments: [String]) {
         var args = arguments
@@ -60,6 +75,9 @@ public struct SelectionWindow: Sendable {
     }
 
     public func counts(first: Int, last: Int) -> String {
+        Self.counts(selection,first:first,last:last)
+    }
+    static func counts(_ selection:String, first:Int,last:Int) -> String {
         "SELECT * FROM (WITH RECURSIVE days(d) AS (SELECT \(first) UNION ALL SELECT d+1 FROM days WHERE d<\(last) AND d<\(first)+30), " +
         "chosen AS MATERIALIZED ("+selection+") SELECT d,category,count(DISTINCT c.id) AS total FROM chosen c JOIN periods p ON p.id=c.id JOIN days ON d BETWEEN p.first AND p.last GROUP BY d,category)"
     }

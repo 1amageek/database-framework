@@ -10,7 +10,7 @@ public final class SelectionStore {
 
     public func install() throws {
         try database.write {
-            for sql in SelectionRelations.schema + OrderedLeaves.tables + WindowIndex.schema + WindowIndex.triggers + OrderedLeaves.maintenance { try database.perform(sql) }
+            for sql in SelectionRelations.schema + OrderedLeaves.tables + WindowIndex.schema + WindowIndex.spatialStorage + WindowIndex.triggers + OrderedLeaves.maintenance { try database.perform(sql) }
         }
     }
 
