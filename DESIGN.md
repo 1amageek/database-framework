@@ -528,3 +528,7 @@ Edits recompute summaries for the changed fences in their owner transaction.
 The maximum interval span may be reused inside the same verified revision.
 Use it only to bound a first-date existence seek. Residual end dates are
 checked once during mask computation. A stale span is not valid input.
+
+A split can create a fully covered leaf among partially matching neighbors.
+Look up its category masks directly, without row iteration per category.
+The migrated and incrementally updated catalog must pass the same route ceilings.

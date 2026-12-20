@@ -39,11 +39,12 @@ public struct WindowCoverage {
         let predicate = " FROM (VALUES"+slots+") WHERE column1<json_array_length(items,'$[0]') AND "+clauses.joined(separator:" AND ")
         let stats = "(SELECT json_array("+columns.joined(separator:",")+")"+predicate+")"
         var scores = stats
-        if group == nil && !flag && bounds == nil && center == nil && radius == nil && !days.isEmpty {
+        if group == nil && !flag && bounds == nil && center == nil && radius == nil && !days.isEmpty
+            && lanes.allSatisfy({ !$0.utf8.contains(34) && !$0.utf8.contains(92) && $0.utf8.allSatisfy { $0 >= 32 } }) {
             var masks = ["CAST((1<<json_extract(items,'$[4]'))-1 AS TEXT)"]
             for i in lanes.indices {
                 let binding = String(args.count-lanes.count+i+1)
-                masks.append("coalesce((SELECT value FROM json_each(items,'$[5]') WHERE key=?"+binding+"),'0')")
+                masks.append("coalesce(json_extract(items,'$[5].'||json_quote(?"+binding+")),'0')")
             }
             scores = "CASE WHEN json_extract(items,'$[3]')=1 AND json_extract(items,'$[1]')<="+high+" AND json_extract(items,'$[2]')>="+low+" THEN json_array("+masks.joined(separator:",")+") ELSE "+stats+" END"
         }
