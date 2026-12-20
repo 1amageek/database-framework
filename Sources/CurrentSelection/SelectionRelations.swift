@@ -6,6 +6,7 @@ public enum SelectionRelations {
         "CREATE INDEX ordered_members ON members(ordering,id)",
         "CREATE INDEX located_members ON members(latitude,longitude) WHERE latitude IS NOT NULL",
         "CREATE TABLE periods(id TEXT REFERENCES members(id) ON DELETE CASCADE, ordinal INTEGER, first INTEGER NOT NULL, last INTEGER NOT NULL, CHECK(first<=last), PRIMARY KEY(id,ordinal)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX starting_periods ON periods(first,last)",
         "CREATE INDEX active_periods ON periods(last,first)",
         "CREATE TABLE labels(id TEXT REFERENCES members(id) ON DELETE CASCADE, label TEXT, PRIMARY KEY(id,label)) STRICT, WITHOUT ROWID",
         "CREATE INDEX matching_labels ON labels(label,id)",
@@ -33,14 +34,32 @@ public enum SelectionRelations {
     public static var documents: String { "SELECT name,digest,body FROM payloads WHERE id=? ORDER BY name" }
 
     public static func identifiers(continuing: Bool, overlap: Bool, labels: Int) -> String {
-        var sql = "SELECT m.id,m.ordering FROM members m INDEXED BY ordered_members WHERE "
-        sql += continuing ? "(m.ordering,m.id)>(?,?)" : "1"
+        let seek = continuing ? "(m.ordering,m.id)>(?1,?2)" : "1"
+        var index = continuing ? 3 : 1
+        var probes = [String]()
+        var predicate = seek
         if overlap {
-            sql += " AND EXISTS(SELECT 1 FROM periods p WHERE p.id=m.id AND p.last>=? AND p.first<=?)"
+            probes.append("SELECT id FROM periods INDEXED BY active_periods WHERE last>=?\(index)")
+            probes.append("SELECT id FROM periods INDEXED BY starting_periods WHERE first<=?\(index+1)")
+            predicate += " AND EXISTS(SELECT 1 FROM periods p WHERE p.id=m.id AND p.last>=?\(index) AND p.first<=?\(index+1))"
+            index += 2
         }
         for _ in 0..<labels {
-            sql += " AND EXISTS(SELECT 1 FROM labels t WHERE t.id=m.id AND t.label=?)"
+            probes.append("SELECT id FROM labels INDEXED BY matching_labels WHERE label=?\(index)")
+            predicate += " AND EXISTS(SELECT 1 FROM labels t WHERE t.id=m.id AND t.label=?\(index))"
+            index += 1
         }
-        return sql + " ORDER BY m.ordering,m.id LIMIT ?"
+        let page = " ORDER BY m.ordering,m.id LIMIT ?\(index)"
+        let ordered = "SELECT m.id,m.ordering FROM members m INDEXED BY ordered_members WHERE "
+        if probes.isEmpty { return ordered + seek + page }
+        // Probe at most one page plus a sentinel per condition. A sparse
+        // candidate set drives point reads. Broad searches retain index order.
+        let candidates = probes.map {
+            "SELECT json_group_array(id) AS ids FROM (" + $0 + " LIMIT 31) HAVING count(*)<=30"
+        }.joined(separator: " UNION ALL ")
+        let choice = "WITH candidate AS MATERIALIZED (" + candidates + " LIMIT 1) "
+        let sparse = "SELECT m.id,m.ordering FROM members m WHERE m.id IN (SELECT value FROM json_each((SELECT ids FROM candidate))) AND "
+        return choice + "SELECT * FROM (" + sparse + predicate + page + ") UNION ALL SELECT * FROM (" +
+            ordered + "NOT EXISTS(SELECT 1 FROM candidate) AND " + predicate + page + ")"
     }
 }
