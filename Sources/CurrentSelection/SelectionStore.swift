@@ -1,0 +1,65 @@
+import Foundation
+import RelationStore
+
+public final class SelectionStore {
+    public enum Failure: Error { case invalidMember, invalidPage, invalidChange, stale, corrupt }
+    let database: RelationStore
+    typealias Argument = BoundStatement.Parameter
+
+    public init(path: String) throws { database = try RelationStore(path: path) }
+
+    public func install() throws {
+        try database.write {
+            for sql in SelectionRelations.schema { try database.perform(sql) }
+        }
+    }
+
+    static func encode<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(value)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func saveStatements(_ record: SelectionMember) throws -> [BoundStatement] {
+        guard !record.id.isEmpty, !record.order.isEmpty, !record.group.isEmpty,
+              !record.intervals.isEmpty, record.intervals.count <= 4096, record.terms.count <= 4096,
+              Set(record.terms).count == record.terms.count, !record.terms.contains(""),
+              (record.latitude == nil) == (record.longitude == nil),
+              (-90...90).contains(record.latitude ?? 0), (-180...180).contains(record.longitude ?? 0)
+        else { throw Failure.invalidMember }
+        let periods = try encode(record.intervals.map { [$0.lowerBound,$0.upperBound] })
+        let labels = try encode(record.terms)
+        let id = Argument.text(record.id)
+        let core: [Argument] = [id, .text(record.order), .text(record.group), .integer(record.flag ? 1 : 0),
+                              record.latitude.map(Argument.real) ?? .null, record.longitude.map(Argument.real) ?? .null]
+        let dates: [Argument] = [id,.text(periods)]
+        let terms: [Argument] = [id,.text(labels)]
+        return zip(SelectionRelations.save, [core,dates,dates,terms,terms]).map { BoundStatement($0,$1) }
+    }
+
+    public func save(_ records: [SelectionMember], deleting ids: [String]) throws {
+        guard try database.rows(SelectionRelations.head, limit: 1).isEmpty,
+              Set(records.map(\.id) + ids).count == records.count + ids.count else { throw Failure.invalidChange }
+        var statements = [BoundStatement(SelectionRelations.head, [], expecting: [])]
+        for id in ids { statements.append(.init(SelectionRelations.remove,[.text(id)])) }
+        for record in records { statements += try Self.saveStatements(record) }
+        try database.execute(statements)
+    }
+
+    public func page(overlapping range: ClosedRange<Int>?, requiring terms: [String],
+                     after cursor: (String,String)?, limit: Int) throws -> [String] {
+        guard (1...30).contains(limit), terms.count <= 16 else { throw Failure.invalidPage }
+        var args: [RelationStore.Value] = []
+        if let cursor { args += [.text(cursor.0),.text(cursor.1)] }
+        if let range { args += [.integer(Int64(range.lowerBound)),.integer(Int64(range.upperBound))] }
+        args += terms.map(RelationStore.Value.text)
+        args.append(.integer(Int64(limit)))
+        let sql = SelectionRelations.identifiers(continuing: cursor != nil, overlap: range != nil, labels: terms.count)
+        let result = try database.rows(sql,args,limit: limit)
+        return try result.map {
+            guard case .text(let id) = $0.first else { throw Failure.corrupt }
+            return id
+        }
+    }
+}

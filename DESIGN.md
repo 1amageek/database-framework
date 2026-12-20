@@ -476,3 +476,12 @@ unchanged page directly. Reconstruct interior displaced windows from the
 addressed covering blocks using the original record as a schema template.
 A partial boundary, a changed member or a change of shape uses a direct
 entry. Verify that decoding every resulting page matches the target bytes.
+
+## Mutable ordered collections
+
+Persist the stable model identity separately from its indexed order.
+A save replaces affected occurrence, term, geographic and payload values.
+A deletion removes the dependent rows in the same storage transaction.
+A query reads the current relations with a unique identity tie-breaker.
+The previous publication is not a query input. Verify real transaction
+rollback, repeated publication, bounded keyset pages and exact migration.

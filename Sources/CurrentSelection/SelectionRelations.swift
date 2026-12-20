@@ -1,0 +1,46 @@
+/// Permanent ordered records. Neither physical row addresses nor index
+/// entries depend on a publication number or a display ordinal.
+public enum SelectionRelations {
+    public static var schema: [String] { [
+        "CREATE TABLE members(id TEXT PRIMARY KEY, ordering TEXT NOT NULL, category TEXT NOT NULL, flag INTEGER NOT NULL CHECK(flag IN (0,1)), latitude REAL, longitude REAL, CHECK((latitude IS NULL)=(longitude IS NULL)), CHECK(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX ordered_members ON members(ordering,id)",
+        "CREATE INDEX located_members ON members(latitude,longitude) WHERE latitude IS NOT NULL",
+        "CREATE TABLE periods(id TEXT REFERENCES members(id) ON DELETE CASCADE, ordinal INTEGER, first INTEGER NOT NULL, last INTEGER NOT NULL, CHECK(first<=last), PRIMARY KEY(id,ordinal)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX active_periods ON periods(last,first)",
+        "CREATE TABLE labels(id TEXT REFERENCES members(id) ON DELETE CASCADE, label TEXT, PRIMARY KEY(id,label)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX matching_labels ON labels(label,id)",
+        "CREATE TABLE payloads(id TEXT REFERENCES members(id) ON DELETE CASCADE, name TEXT, digest TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), PRIMARY KEY(id,name)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE collection_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), receipt TEXT NOT NULL) STRICT",
+    ] }
+
+    public static var save: [String] { [
+        "INSERT INTO members VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ordering=excluded.ordering,category=excluded.category,flag=excluded.flag,latitude=excluded.latitude,longitude=excluded.longitude WHERE (ordering,category,flag,latitude,longitude) IS NOT (excluded.ordering,excluded.category,excluded.flag,excluded.latitude,excluded.longitude)",
+        "DELETE FROM periods WHERE id=? AND ordinal>=json_array_length(?)",
+        "INSERT INTO periods SELECT ?1,key,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2) WHERE true ON CONFLICT(id,ordinal) DO UPDATE SET first=excluded.first,last=excluded.last WHERE (first,last) IS NOT (excluded.first,excluded.last)",
+        "DELETE FROM labels WHERE id=? AND label NOT IN (SELECT value FROM json_each(?))",
+        "INSERT INTO labels SELECT ?,value FROM json_each(?) WHERE true ON CONFLICT(id,label) DO NOTHING"
+    ] }
+
+    public static var remove: String { "DELETE FROM members WHERE id=?" }
+    public static var head: String { "SELECT revision,size,receipt FROM collection_head WHERE singleton=1" }
+    public static var replaceHead: String {
+        "UPDATE collection_head SET revision=?,size=?,receipt=? WHERE singleton=1 AND revision=? AND size=? RETURNING revision"
+    }
+    public static var put: String {
+        "INSERT INTO payloads VALUES(?,?,?,?) ON CONFLICT(id,name) DO UPDATE SET digest=excluded.digest,body=excluded.body WHERE digest<>excluded.digest"
+    }
+    public static var erase: String { "DELETE FROM payloads WHERE id=? AND name=?" }
+    public static var documents: String { "SELECT name,digest,body FROM payloads WHERE id=? ORDER BY name" }
+
+    public static func identifiers(continuing: Bool, overlap: Bool, labels: Int) -> String {
+        var sql = "SELECT m.id,m.ordering FROM members m INDEXED BY ordered_members WHERE "
+        sql += continuing ? "(m.ordering,m.id)>(?,?)" : "1"
+        if overlap {
+            sql += " AND EXISTS(SELECT 1 FROM periods p WHERE p.id=m.id AND p.last>=? AND p.first<=?)"
+        }
+        for _ in 0..<labels {
+            sql += " AND EXISTS(SELECT 1 FROM labels t WHERE t.id=m.id AND t.label=?)"
+        }
+        return sql + " ORDER BY m.ordering,m.id LIMIT ?"
+    }
+}
