@@ -5,11 +5,11 @@ public enum SelectionRelations {
         "CREATE TABLE members(id TEXT PRIMARY KEY, ordering TEXT NOT NULL, category TEXT NOT NULL, flag INTEGER NOT NULL CHECK(flag IN (0,1)), latitude REAL, longitude REAL, CHECK((latitude IS NULL)=(longitude IS NULL)), CHECK(latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)) STRICT, WITHOUT ROWID",
         "CREATE INDEX ordered_members ON members(ordering,id)",
         "CREATE INDEX located_members ON members(latitude,longitude) WHERE latitude IS NOT NULL",
-        "CREATE TABLE periods(id TEXT REFERENCES members(id) ON DELETE CASCADE, ordinal INTEGER, first INTEGER NOT NULL, last INTEGER NOT NULL, CHECK(first<=last), PRIMARY KEY(id,ordinal)) STRICT, WITHOUT ROWID",
-        "CREATE INDEX starting_periods ON periods(first,last)",
-        "CREATE INDEX active_periods ON periods(last,first)",
-        "CREATE TABLE labels(id TEXT REFERENCES members(id) ON DELETE CASCADE, label TEXT, PRIMARY KEY(id,label)) STRICT, WITHOUT ROWID",
-        "CREATE INDEX matching_labels ON labels(label,id)",
+        "CREATE TABLE periods(id TEXT REFERENCES members(id) ON DELETE CASCADE, ordinal INTEGER, first INTEGER NOT NULL, last INTEGER NOT NULL, CHECK(first BETWEEN 0 AND 99999999 AND last BETWEEN first AND 99999999), PRIMARY KEY(id,ordinal)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX widest_period ON periods(last-first)",
+        "CREATE INDEX active_periods ON periods(first,last)",
+        "CREATE TABLE labels(id TEXT REFERENCES members(id) ON DELETE CASCADE, label TEXT, ordering TEXT NOT NULL, PRIMARY KEY(id,label)) STRICT, WITHOUT ROWID",
+        "CREATE INDEX matching_labels ON labels(label,ordering,id)",
         "CREATE TABLE payloads(id TEXT REFERENCES members(id) ON DELETE CASCADE, name TEXT, digest TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), PRIMARY KEY(id,name)) STRICT, WITHOUT ROWID",
         "CREATE TABLE collection_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), receipt TEXT NOT NULL) STRICT",
     ] }
@@ -19,7 +19,7 @@ public enum SelectionRelations {
         "DELETE FROM periods WHERE id=? AND ordinal>=json_array_length(?)",
         "INSERT INTO periods SELECT ?1,key,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?2) WHERE true ON CONFLICT(id,ordinal) DO UPDATE SET first=excluded.first,last=excluded.last WHERE (first,last) IS NOT (excluded.first,excluded.last)",
         "DELETE FROM labels WHERE id=? AND label NOT IN (SELECT value FROM json_each(?))",
-        "INSERT INTO labels SELECT ?,value FROM json_each(?) WHERE true ON CONFLICT(id,label) DO NOTHING"
+        "INSERT INTO labels SELECT ?1,value,(SELECT ordering FROM members WHERE id=?1) FROM json_each(?2) WHERE true ON CONFLICT(id,label) DO UPDATE SET ordering=excluded.ordering WHERE ordering<>excluded.ordering"
     ] }
 
     public static var remove: String { "DELETE FROM members WHERE id=?" }
@@ -39,18 +39,21 @@ public enum SelectionRelations {
         var probes = [String]()
         var predicate = seek
         if overlap {
-            probes.append("SELECT id FROM periods INDEXED BY active_periods WHERE last>=?\(index)")
-            probes.append("SELECT id FROM periods INDEXED BY starting_periods WHERE first<=?\(index+1)")
+            probes.append("SELECT id FROM periods INDEXED BY active_periods WHERE first BETWEEN (?\(index)-(SELECT max(last-first) FROM periods INDEXED BY widest_period)) AND ?\(index+1) AND last>=?\(index)")
             predicate += " AND EXISTS(SELECT 1 FROM periods p WHERE p.id=m.id AND p.last>=?\(index) AND p.first<=?\(index+1))"
             index += 2
         }
+        let anchor = index
         for _ in 0..<labels {
             probes.append("SELECT id FROM labels INDEXED BY matching_labels WHERE label=?\(index)")
             predicate += " AND EXISTS(SELECT 1 FROM labels t WHERE t.id=m.id AND t.label=?\(index))"
             index += 1
         }
         let page = " ORDER BY m.ordering,m.id LIMIT ?\(index)"
-        let ordered = "SELECT m.id,m.ordering FROM members m INDEXED BY ordered_members WHERE "
+        let ordered = labels == 0
+            ? "SELECT m.id,m.ordering FROM members m INDEXED BY ordered_members WHERE "
+            : "SELECT m.id,m.ordering FROM labels m INDEXED BY matching_labels WHERE m.label=?\(anchor) AND "
+        if labels == 1 && !overlap { return ordered + seek + page }
         if probes.isEmpty { return ordered + seek + page }
         // Probe at most one page plus a sentinel per condition. A sparse
         // candidate set drives point reads. Broad searches retain index order.
@@ -60,6 +63,6 @@ public enum SelectionRelations {
         let choice = "WITH candidate AS MATERIALIZED (" + candidates + " LIMIT 1) "
         let sparse = "SELECT m.id,m.ordering FROM members m WHERE m.id IN (SELECT value FROM json_each((SELECT ids FROM candidate))) AND "
         return choice + "SELECT * FROM (" + sparse + predicate + page + ") UNION ALL SELECT * FROM (" +
-            ordered + "NOT EXISTS(SELECT 1 FROM candidate) AND " + predicate + page + ")"
+            ordered + predicate + " ORDER BY m.ordering,m.id LIMIT CASE WHEN EXISTS(SELECT 1 FROM candidate) THEN 0 ELSE ?\(index) END)"
     }
 }

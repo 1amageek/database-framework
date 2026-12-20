@@ -18,7 +18,7 @@ extension SelectionStore {
                 let projections = [
                     ("members","SELECT c1,c2,c3,c4,c5,c6 FROM "+parent+" WHERE scope=1"),
                     ("periods","SELECT m.c1,p.c1,p.c2,p.c3 FROM archived.storagekit_relation_102 p JOIN "+parent+" m ON m.scope=p.scope AND m.c0=p.c0 WHERE p.scope=1"),
-                    ("labels","SELECT m.c1,p.c2 FROM archived.storagekit_relation_103 p JOIN "+parent+" m ON m.scope=p.scope AND m.c0=p.c0 WHERE p.scope=1")
+                    ("labels","SELECT m.c1,p.c2,m.c2 FROM archived.storagekit_relation_103 p JOIN "+parent+" m ON m.scope=p.scope AND m.c0=p.c0 WHERE p.scope=1")
                 ]
                 for (name,query) in projections {
                     try database.perform("INSERT INTO "+name+" "+query)

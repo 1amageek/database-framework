@@ -485,3 +485,11 @@ A deletion removes the dependent rows in the same storage transaction.
 A query reads the current relations with a unique identity tie-breaker.
 The previous publication is not a query input. Verify real transaction
 rollback, repeated publication, bounded keyset pages and exact migration.
+
+For ordered label scans the secondary key includes the member order and
+identity. Reordering a member refreshes its labels within the same write.
+For overlap, a matching start lies between the requested lower bound less
+the largest stored interval width and the requested upper bound. Seek the
+maximum through an expression index. A sparse selection suppresses the
+ordered branch with a zero limit. Verify tail cardinality 31, middle-day,
+expired and rare queries with 500 and 50000 records.
