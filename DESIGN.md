@@ -473,6 +473,6 @@ projection runs during offline comparison and at the serving boundary.
 Invalid checksums and unsupported descriptors fail before visibility.
 The indexed ID page is an ordered projection over member IDs. Reuse an
 unchanged page directly. Reconstruct interior displaced windows from the
-normalized identity run using the original record as a schema template.
+addressed covering blocks using the original record as a schema template.
 A partial boundary, a changed member or a change of shape uses a direct
 entry. Verify that decoding every resulting page matches the target bytes.
