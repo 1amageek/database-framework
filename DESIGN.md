@@ -513,3 +513,15 @@ tie-break and resolves keys for the requested slice only. Point requests
 use the exact label index. The stored projection and a named payload
 group are refreshed in the same transaction on import and mutation.
 Neither is a historical snapshot. Reject damaged or missing positions.
+
+Evaluate spatial, date and flag predicates on batches of at most twelve
+ordered fences. Slot order is unrelated to rank. Sort the returned fences
+by their binary upper keys before reducing bitsets. Point lookups remain
+indexed. Repeated queries qualify the unchanged half-fence keys separately.
+
+The date window uses the period index to reject empty ranges before
+decoding any fences. An ordered fence maintains category membership and
+a sufficient condition for every member to overlap the query. A dense
+nonspatial request can reuse masks without examining individual facts.
+Mixed dates, period gaps and spatial restrictions require exact tests.
+Edits recompute summaries for the changed fences in their owner transaction.
