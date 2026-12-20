@@ -37,7 +37,10 @@ public final class SelectionStore {
         let terms: [Argument] = [id,.text(labels)]
         guard let first = record.intervals.map(\.lowerBound).min(), let last = record.intervals.map(\.upperBound).max()
         else { throw Failure.invalidMember }
-        let entry = BoundStatement(WindowIndex.update,[id] + core.dropFirst(2) + [.integer(Int64(first)),.integer(Int64(last)),.integer(Int64(record.intervals.count))])
+        // Match SQLite BINARY ordering in the snapshot import.
+        let covered = try record.terms.filter(WindowCoverage.covers).map { try encode($0) + ":1" }
+        let membership = "{" + covered.joined(separator: ",") + "}"
+        let entry = BoundStatement(WindowIndex.update,[id] + core.dropFirst(2) + [.integer(Int64(first)),.integer(Int64(last)),.integer(Int64(record.intervals.count)),.text(periods),.text(membership)])
         return [entry] + zip(SelectionRelations.save, [core,dates,dates,terms,terms]).map { BoundStatement($0,$1) }
     }
 

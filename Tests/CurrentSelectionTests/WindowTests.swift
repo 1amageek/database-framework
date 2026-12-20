@@ -204,7 +204,7 @@ import Foundation
 @Test func publicationRejectsCatalogsWithoutSpatialCoverage() throws {
     let store = try SelectionStore(path:":memory:")
     try store.install()
-    try store.database.perform("INSERT INTO collection_head VALUES(1,'start',0,'verified')")
+    try store.database.perform("INSERT INTO collection_head VALUES(1,'start',0,'verified',2)")
     #expect(try store.head().size == 0)
     try store.database.perform("DELETE FROM spatial_blocks WHERE north=91")
     #expect(throws:SelectionStore.Failure.self) { _ = try store.head() }
@@ -225,4 +225,61 @@ import Foundation
     let seeks = plan.filter { String(describing:$0).contains("SEARCH spatial_blocks") }
     #expect(seeks.count == 1)
     #expect(try db.rows(window.statement,args,limit:1) == [[.text("sample"),.integer(1)]])
+}
+
+@Test func coveringFactsRetainExactIntervalsAndTermsAcrossChanges() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    func save(_ term: String) throws {
+        let member = SelectionMember(id: "a", order: "b", group: "solo", flag: true, latitude: 35,
+            longitude: 139, intervals: [1...2, 2...3, 9...10], terms: [term])
+        try store.save([member], deleting: [])
+    }
+    try save("included")
+    let sql = "SELECT fact->>8, fact->>9 FROM window_facts WHERE id='a'"
+    let before = try store.database.rows(sql, limit: 1)
+    #expect(before == [[.text("[[1,2],[2,3],[9,10]]"), .text("{\"included\":1}")]])
+    try save("new")
+    let after = try store.database.rows(sql, limit: 1)
+    #expect(after == [[.text("[[1,2],[2,3],[9,10]]"), .text("{\"new\":1}")]])
+}
+
+@Test func dailyFacetsAndInclusiveGroupsKeepExactMembership() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let member = SelectionMember(id: "a",order: "b",group: "solo",flag: false,latitude: 35,longitude: 139,
+        intervals: [1...2,2...3,9...10],terms: ["district"])
+    try store.save([member],deleting: [])
+    for spatial in [false,true] {
+        let query = WindowCoverage(days: 2..<6,group: "band",flag: false,bounds: nil,
+            center: spatial ? (35,139) : nil,radius: spatial ? 1 : nil,lanes: [],multiple: false,
+            labels: ["district"],includedGroups: ["solo"])
+        let rows = try store.database.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit: 30)
+        #expect(rows == [[.text("a"),.integer(1)]])
+        if !spatial {
+            let q = try #require(query.dailyCounts(first: 1,lanes: ["solo","band"]))
+            let counts = try store.database.rows(q.statement,q.arguments.map(RelationStore.Value.text),limit: 31)
+            #expect(counts == [1,2,3,9,10].map { [.integer($0),.text("solo"),.integer(1)] })
+        }
+    }
+}
+
+@Test func datedTraversalAndLayoutIdentity() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let members = (0..<70).map { i in
+        SelectionMember(id: String(i+100), order: "day", group: "category", flag: true,
+                        latitude: nil, longitude: nil, intervals: [i...i], terms: [])
+    }
+    try store.save(members, deleting: [])
+    let result = try store.database.rows(WindowCoverage.datedKeys(limit: 30), [.text("day"), .text("149")], limit: 30)
+    #expect(result.count == 20)
+    for (index,row) in result.enumerated() {
+        let id = RelationStore.Value.text(String(index+150))
+        #expect(row == [.text("day"),id,.integer(Int64(index+50)),id])
+    }
+    try store.database.perform("DROP TABLE collection_head")
+    try store.database.perform("CREATE TABLE collection_head(singleton INTEGER PRIMARY KEY,revision TEXT,size INTEGER,receipt TEXT)")
+    try store.database.perform("INSERT INTO collection_head VALUES(1,'old',70,'receipt')")
+    #expect(throws: RelationStore.Failure.self) { _ = try store.head() }
 }

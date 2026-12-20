@@ -48,7 +48,7 @@ extension SelectionStore {
                 }
                 let errors = try database.rows("PRAGMA foreign_key_check",limit: 1)
                 guard errors.isEmpty else { throw Failure.corrupt }
-                try database.perform("INSERT INTO collection_head VALUES(1,?,?,?)",head.bindings.map(\.value))
+                try database.perform("INSERT INTO collection_head VALUES(1,?,?,?,2)",head.bindings.map(\.value))
             }
         } catch let failure {
             do { try database.perform("DETACH DATABASE archived") }

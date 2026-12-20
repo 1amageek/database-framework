@@ -32,10 +32,10 @@ enum WindowIndex {
         "CREATE TRIGGER change_fact AFTER UPDATE ON window_facts BEGIN UPDATE window_leaves SET items="+replacement+" WHERE (a,b)=(SELECT a,b FROM window_leaves WHERE (a,b)>=((SELECT ordering FROM members WHERE id=NEW.id),NEW.id) ORDER BY a,b LIMIT 1); END"
     ] }
     static var importFacts: String {
-        "INSERT INTO window_facts SELECT id,json_array(id,category,flag,latitude,longitude,(SELECT min(first) FROM periods WHERE id=m.id),(SELECT max(last) FROM periods WHERE id=m.id),(SELECT count(*) FROM periods WHERE id=m.id)) FROM members m"
+        "INSERT INTO window_facts SELECT id,json_array(id,category,flag,latitude,longitude,(SELECT min(first) FROM periods WHERE id=m.id),(SELECT max(last) FROM periods WHERE id=m.id),(SELECT count(*) FROM periods WHERE id=m.id),(SELECT json_group_array(json_array(first,last) ORDER BY ordinal) FROM periods WHERE id=m.id),(SELECT json_group_object(label,1 ORDER BY label) FROM labels WHERE id=m.id AND \(WindowCoverage.compactLabel))) FROM members m"
     }
     static var update: String {
-        "INSERT INTO window_facts VALUES(?1,json_array(?1,?2,?3,?4,?5,?6,?7,?8)) ON CONFLICT(id) DO UPDATE SET fact=excluded.fact WHERE fact<>excluded.fact"
+        "INSERT INTO window_facts VALUES(?1,json_array(?1,?2,?3,?4,?5,?6,?7,?8,json(?9),json(?10))) ON CONFLICT(id) DO UPDATE SET fact=excluded.fact WHERE fact<>excluded.fact"
     }
     static var group: String {
         "INSERT INTO document_groups SELECT id,json_group_object(name,json(body)) FROM payloads WHERE id=?1 AND name IN (SELECT name FROM document_keys) GROUP BY id ON CONFLICT(id) DO UPDATE SET documents=excluded.documents WHERE documents<>excluded.documents"

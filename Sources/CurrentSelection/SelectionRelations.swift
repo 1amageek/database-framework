@@ -10,7 +10,7 @@ public enum SelectionRelations {
         "CREATE TABLE labels(id TEXT REFERENCES members(id) ON DELETE CASCADE, label TEXT, ordering TEXT NOT NULL, PRIMARY KEY(id,label)) STRICT, WITHOUT ROWID",
         "CREATE INDEX matching_labels ON labels(label,ordering,id)",
         "CREATE TABLE payloads(id TEXT REFERENCES members(id) ON DELETE CASCADE, name TEXT, digest TEXT NOT NULL, body TEXT NOT NULL CHECK(json_valid(body)), PRIMARY KEY(id,name)) STRICT, WITHOUT ROWID",
-        "CREATE TABLE collection_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), receipt TEXT NOT NULL) STRICT",
+        "CREATE TABLE collection_head(singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), receipt TEXT NOT NULL, format INTEGER NOT NULL CHECK(format=2)) STRICT",
     ] }
 
     public static var save: [String] { [
@@ -22,7 +22,7 @@ public enum SelectionRelations {
     ] }
 
     public static var remove: String { "DELETE FROM members WHERE id=?" }
-    public static var head: String { "SELECT revision,size,receipt FROM collection_head WHERE singleton=1" }
+    public static var head: String { "SELECT revision,size,receipt FROM collection_head WHERE singleton=1 AND format=2" }
     public static var replaceHead: String {
         "UPDATE collection_head SET revision=?,size=?,receipt=? WHERE singleton=1 AND revision=? AND size=? RETURNING revision"
     }

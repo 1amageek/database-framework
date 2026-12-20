@@ -14,7 +14,7 @@ public struct SpatialSelection: Sendable {
     private let fixedRadius: String?
 
     public init(days:Range<Int>, group:String?, flag:Bool, bounds:[Double]?,
-                center:(Double,Double)?, radius:Double?, labels:[String] = []) {
+                center:(Double,Double)?, radius:Double?, labels:[String] = [],includedGroups:[String] = []) {
         var args = [String(days.lowerBound),String(days.upperBound-1)]
         let geo = SelectionWindow.spatial(latitude:"lat",longitude:"lon",bounds:bounds,
                                            center:center,radius:radius,args:&args)
@@ -22,13 +22,19 @@ public struct SpatialSelection: Sendable {
         let start = "CAST(?1 AS INTEGER)", end = "CAST(?2 AS INTEGER)"
         if days.isEmpty { tests.append("0") }
         tests.append("firstDay<="+end+" AND lastDay>="+start)
-        tests.append("(parts=1 OR firstDay>="+start+" OR lastDay<="+end+" OR EXISTS(SELECT 1 FROM periods p WHERE p.id=point.id AND p.first<="+end+" AND p.last>="+start+"))")
+        tests.append("(parts=1 OR firstDay>="+start+" OR lastDay<="+end+" OR "+WindowCoverage.overlaps("spans","parts","point.id",start,end)+")")
         if let group {
             args.append(group)
-            tests.append("category=?"+String(args.count))
+            let slots = [args.count] + includedGroups.map { value in args.append(value); return args.count }
+            tests.append("category IN ("+slots.map { "?"+String($0) }.joined(separator:",")+")")
         }
         if flag { tests.append("photo=1") }
         for label in labels {
+            if WindowCoverage.covers(label) {
+                args.append("$.\"" + label + "\"")
+                tests.append("json_extract(terms,?"+String(args.count)+")=1")
+                continue
+            }
             args.append(label)
             tests.append("EXISTS(SELECT 1 FROM labels t WHERE t.id=point.id AND t.label=?"+String(args.count)+")")
         }
@@ -79,7 +85,7 @@ public struct SpatialSelection: Sendable {
             let east = "("+longitude+"+"+span+")"
             intersects += " AND ("+pole+">=90 OR (summary->>3>="+west+" AND summary->>2<="+east+") OR summary->>3>="+west+"+360 OR summary->>2<="+east+"-360)"
         }
-        let columns = ["id","category","photo","lat","lon","firstDay","lastDay","parts","ordering"]
+        let columns = ["id","category","photo","lat","lon","firstDay","lastDay","parts","spans","terms","ordering"]
         let projection = columns.enumerated().map { index,name in
             "json_extract(data,'$['||pos||'][\(index)]') AS "+name
         }.joined(separator:",")
