@@ -40,6 +40,7 @@ let package = Package(
         .iOS(.v26),
     ],
     products: [
+        .library(name: "SelectionPublication", targets: ["SelectionPublication"]),
         .library(name: "DatabaseMath", targets: ["DatabaseMath"]),
         .library(name: "DatabaseEngine", targets: ["DatabaseEngine"]),
         .library(
@@ -118,7 +119,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/1amageek/storage-kit.git",
-            revision: "291be7bd4b124320ea059a4e85876aa44b9468a6"
+            revision: "c5fba5a9faaebe36d9101e2a39ca3c1416988450"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.7.0"),
         .package(url: "https://github.com/apple/swift-metrics.git", from: "2.7.0"),
@@ -128,6 +129,8 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(name: "SelectionPublication", dependencies: [.product(name: "StoragePublication", package: "storage-kit")]),
+        .testTarget(name: "SelectionPublicationTests", dependencies: ["SelectionPublication"]),
         .executableTarget(
             name: "DatabaseEmbeddedRuntimeContract",
             dependencies: ["DatabaseEmbedded", "DatabaseRuntime", "QueryAST",

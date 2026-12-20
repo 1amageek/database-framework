@@ -456,3 +456,11 @@ unrelated pins. A version-only transition is accepted only after source-content
 comparison and the final tag-based integration gates. Host distributions consume
 this tag after publication; platform toolchain and service pins remain owned by
 their verification lanes.
+
+## Immutable selection publication
+
+SelectionPublication joins verified generations by stable record ID and
+child ordinal, then passes generation-local placements to StoragePublication.
+The active database never receives the independent offline oracle build.
+Compare retained records, reorders, changed children and reversals with
+full selection results before granting visibility.
