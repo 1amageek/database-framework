@@ -5,11 +5,12 @@ import RelationStore
 /// SQLite produces a membership bitset per fence. Only spatial searches
 /// include distances. A fence contains at most 60 positions.
 public struct WindowCoverage {
+    public static let span = "SELECT coalesce(max(last-first),0) AS span FROM periods INDEXED BY widest_period"
     public let arguments: [String]
     public let statement: String
 
     public init(days: Range<Int>, group: String?, flag: Bool, bounds: [Double]?,
-                center: (Double,Double)?, radius: Double?, lanes: [String]) {
+                center: (Double,Double)?, radius: Double?, lanes: [String], longestPeriod:Int? = nil) {
         var args = [String(days.lowerBound),String(days.upperBound-1)]
         func field(_ index:Int) -> String { "json_extract(items,'$[0]['||column1||'][\(index)]')" }
         let spatial = SelectionWindow.spatial(latitude:field(3),longitude:field(4),bounds:bounds,center:center,radius:radius,args:&args)
@@ -46,7 +47,10 @@ public struct WindowCoverage {
             }
             scores = "CASE WHEN json_extract(items,'$[3]')=1 AND json_extract(items,'$[1]')<="+high+" AND json_extract(items,'$[2]')>="+low+" THEN json_array("+masks.joined(separator:",")+") ELSE "+stats+" END"
         }
-        let available = "EXISTS(SELECT 1 FROM periods INDEXED BY active_periods WHERE first BETWEEN "+low+"-(SELECT max(last-first) FROM periods INDEXED BY widest_period) AND "+high+" AND last>="+low+")"
+        // A range seek proves absence. Overlapping candidates must still
+        // pass the exact predicate, so never scan them twice here.
+        let width = longestPeriod.map { String($0) } ?? "(SELECT span FROM ("+Self.span+"))"
+        let available = "EXISTS(SELECT 1 FROM periods INDEXED BY active_periods WHERE first BETWEEN "+low+"-"+width+" AND "+high+")"
         statement = "SELECT a,b,"+scores+" AS json_scores FROM ("+source+") WHERE "+available+" AND a IS NOT NULL"
         arguments = args
     }

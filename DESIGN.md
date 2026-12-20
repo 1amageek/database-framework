@@ -525,3 +525,6 @@ a sufficient condition for every member to overlap the query. A dense
 nonspatial request can reuse masks without examining individual facts.
 Mixed dates, period gaps and spatial restrictions require exact tests.
 Edits recompute summaries for the changed fences in their owner transaction.
+The maximum interval span may be reused inside the same verified revision.
+Use it only to bound a first-date existence seek. Residual end dates are
+checked once during mask computation. A stale span is not valid input.
