@@ -120,7 +120,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/1amageek/storage-kit.git",
-            revision: "3a62d9e25a3c5fe46e895a6eaab2d30ee63a127f"
+            revision: "d261ff2bd5207d840e52e8eaae3a6954c3bb1c10"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.7.0"),
         .package(url: "https://github.com/apple/swift-metrics.git", from: "2.7.0"),

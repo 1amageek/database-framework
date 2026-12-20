@@ -493,3 +493,8 @@ the largest stored interval width and the requested upper bound. Seek the
 maximum through an expression index. A sparse selection suppresses the
 ordered branch with a zero limit. Verify tail cardinality 31, middle-day,
 expired and rare queries with 500 and 50000 records.
+
+Unfiltered pages use the storage-owned ordered covering leaves. The store
+builds them once on import and installs transactional maintenance before
+exposing a revision. The continuation is the binary (order,id) pair. A page
+reads at most two leaf payloads even when many records share the same order.

@@ -10,7 +10,7 @@ public final class SelectionStore {
 
     public func install() throws {
         try database.write {
-            for sql in SelectionRelations.schema { try database.perform(sql) }
+            for sql in SelectionRelations.schema + OrderedLeaves.tables + OrderedLeaves.maintenance { try database.perform(sql) }
         }
     }
 
@@ -50,6 +50,15 @@ public final class SelectionStore {
     public func page(overlapping range: ClosedRange<Int>?, requiring terms: [String],
                      after cursor: (String,String)?, limit: Int) throws -> [String] {
         guard (1...30).contains(limit), terms.count <= 16 else { throw Failure.invalidPage }
+        if range == nil && terms.isEmpty {
+            let keys = try database.rows(OrderedLeaves.page,[.text(cursor?.0 ?? ""),.text(cursor?.1 ?? "")],limit: 2)
+            let leaves = try keys.map {
+                guard case .text(let packed) = $0.first else { throw Failure.corrupt }
+                return packed
+            }
+            let rows = try OrderedLeaves.unpack(leaves,after: cursor,limit: limit)
+            return rows.map { $0[0] }
+        }
         var args: [RelationStore.Value] = []
         if let cursor { args += [.text(cursor.0),.text(cursor.1)] }
         if let range { args += [.integer(Int64(range.lowerBound)),.integer(Int64(range.upperBound))] }
