@@ -24,15 +24,39 @@ public struct SelectionWindow: Sendable {
         arguments = args
     }
     public func page(limit: Int, offset: Int) -> String {
-        "SELECT id,km,count(*) OVER () AS total FROM ("+selection+") ORDER BY km,ordering,id LIMIT \(max(0,limit)) OFFSET \(max(0,offset))"
+        "SELECT id,count(*) OVER () AS total FROM ("+selection+") ORDER BY km,ordering,id LIMIT \(max(0,limit)) OFFSET \(max(0,offset))"
     }
     public var total: String { "SELECT count(*) AS total FROM ("+selection+")" }
 
-    /// Return two bounded slices per group for the application's daily rotation.
-    public func lanes(seed: UInt32, limit: Int) -> String {
-        let n = String(max(0,limit))
-        return "SELECT * FROM (WITH ranked AS (SELECT id,category,km,row_number() OVER (PARTITION BY category ORDER BY km,ordering,id)-1 AS pos,count(*) OVER (PARTITION BY category) AS total FROM ("+selection+")) " +
-            "SELECT * FROM ranked WHERE pos<"+n+" OR (pos+total-("+String(seed)+"%total))%total<"+n+" ORDER BY category,pos)"
+    public func rotatedPage(seed: UInt32, lanes: [String], limit: Int) -> (statement: String, arguments: [String]) {
+        var args = arguments
+        let sql = Self.rotation(selection,order:"km,ordering,id",seed:seed,lanes:lanes,limit:limit,args:&args)
+        return (sql,args)
+    }
+
+    // A member appears at its earlier position in the two interleaved
+    // sequences. Ranking these positions removes duplicates before taking
+    // one member per category per round.
+    static func rotation(_ source:String, order:String, seed:UInt32, lanes:[String], limit:Int,
+                         args:inout [String]) -> String {
+        var priority = "CASE category"
+        for (i,name) in lanes.enumerated() {
+            args.append(name)
+            priority += " WHEN ?\(args.count) THEN \(i)"
+        }
+        priority = lanes.isEmpty ? "category" : priority+" ELSE \(lanes.count) END"
+        return """
+        SELECT id,total FROM (
+          WITH ranked AS (
+            SELECT id,category,row_number() OVER (PARTITION BY category ORDER BY \(order))-1 AS n,
+                   count(*) OVER (PARTITION BY category) AS size,count(*) OVER () AS total
+            FROM (\(source))
+          )
+          SELECT id,total,category,\(priority) AS lane,
+                 row_number() OVER (PARTITION BY category ORDER BY min(n*2,((n+size-(\(seed)%size))%size)*2+1)) AS turn
+          FROM ranked
+        ) ORDER BY turn,lane,category LIMIT \(max(0,limit))
+        """
     }
 
     public func counts(first: Int, last: Int) -> String {

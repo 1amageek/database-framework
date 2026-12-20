@@ -47,34 +47,13 @@ import Foundation
                         intervals:i == 0 ? [1...2,8...9] : [1...9],terms:[])
     }
     try store.save(members,deleting:[])
-    let window = WindowCoverage(days:4..<6,group:"g",flag:true,bounds:nil,center:(35,139),radius:1,lanes:[])
-    let rows = try store.database.rows(window.statement,window.arguments.map(RelationStore.Value.text),limit:4)
-    var masks = [UInt64](), distances = [String]()
-    for row in rows {
-        guard case .text(let value) = row[2],
-              let scores = try JSONSerialization.jsonObject(with:Data(value.utf8)) as? [String],
-              scores.count == 2,let mask = UInt64(scores[0]) else {
-            throw WindowMatches.Failure.index
-        }
-        masks.append(mask)
-        distances.append(scores[1])
+    for offset in [0,30,60,69] {
+        let window = WindowCoverage(days:4..<6,group:"g",flag:true,bounds:nil,center:(35,139),radius:1,
+                                    lanes:[],limit:30,offset:offset)
+        let rows = try store.database.rows(window.statement,window.arguments.map(RelationStore.Value.text),limit:30)
+        let expected = members.dropFirst().map(\.id).sorted().dropFirst(offset).prefix(30)
+        #expect(rows == expected.map { [.text($0),.integer(69)] })
     }
-    let matches = try WindowMatches(masks)
-    #expect(matches.total == 69)
-    let nearest = try matches.nearest(distances,offset:30,limit:30)
-    #expect(nearest == matches.page(offset:30,limit:30))
-    #expect(matches.page(offset:0,limit:1) == [1])
-}
-
-@Test func resolutionReadsOnlyTheRequestedHalfOfAFence() throws {
-    let store = try SelectionStore(path:":memory:")
-    try store.install()
-    try store.save([SelectionMember(id:"a",order:"z",group:"g",flag:false,latitude:nil,longitude:nil,
-                      intervals:[0...1],terms:[])],deleting:[])
-    let ids = try store.database.rows(WindowCoverage.resolve(Array(0..<30)),[.text("z"),.text("a")],limit:1)
-    guard case .text(let data) = ids.first?.first else { throw WindowMatches.Failure.index }
-    #expect(data.hasPrefix("[\"a\",null,"))
-    #expect(data.split(separator:",").count == 30)
 }
 
 @Test func emptyAndDenseCoverageRespectMutations() throws {
@@ -84,14 +63,88 @@ import Foundation
         SelectionMember(id:id,order:id,group:group,flag:true,latitude:nil,longitude:nil,intervals:[day...day],terms:[])
     }
     try store.save([item("a","x",1),item("b","y",1)],deleting:[])
-    func masks(_ day:Int) throws -> [[RelationStore.Value]] {
-        let query = WindowCoverage(days:day..<(day+1),group:nil,flag:false,bounds:nil,center:nil,radius:nil,lanes:["x","y"])
+    func matches(_ day:Int, _ group:String) throws -> [[RelationStore.Value]] {
+        let query = WindowCoverage(days:day..<(day+1),group:group,flag:false,bounds:nil,center:nil,radius:nil,lanes:["x","y"])
         return try store.database.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit:2)
     }
-    #expect(try masks(2).isEmpty)
-    #expect(try masks(1).first?.last == .text("[\"3\",\"1\",\"2\"]"))
+    #expect(try matches(2,"x").isEmpty)
+    #expect(try matches(1,"x") == [[.text("a"),.integer(1)]])
     try store.save([item("b","x",1)],deleting:[])
-    #expect(try masks(1).first?.last == .text("[\"3\",\"3\",\"0\"]"))
+    #expect(try matches(1,"x") == [[.text("a"),.integer(2)],[.text("b"),.integer(2)]])
     try store.save([item("b","y",2)],deleting:[])
-    #expect(try masks(2).first?.last == .text("[\"2\",\"0\",\"2\"]"))
+    #expect(try matches(2,"y") == [[.text("b"),.integer(1)]])
+}
+
+@Test func spatialPageNeverExportsCandidateScores() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let members = (0..<130).map { n in
+        SelectionMember(id:String(1000+n),order:"1",group:"g",flag:true,latitude:35,longitude:139,
+                        intervals:[1...9],terms:[])
+    }
+    try store.save(members,deleting:[])
+    let query = WindowCoverage(days:4..<6,group:nil,flag:false,bounds:nil,center:(35,139),radius:nil,lanes:[])
+    let rows = try store.database.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit:30)
+    #expect(rows.count == 30)
+    #expect(rows.allSatisfy { $0.count == 2 && $0.last == .integer(130) })
+    #expect(rows.first?.first == .text("1000"))
+}
+
+@Test func rotationAndSpatialQueriesMatchOrderedRelations() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let groups = ["z","g","q"]
+    let members = (0..<170).map { i in
+        SelectionMember(id:String(1000+i),order:String(i%5),group:groups[i%3],flag:true,
+                        latitude:34+Double(i%17)/40,longitude:139,
+                        intervals:i%7 == 0 ? [1...1,7...8] : [1...9],terms:[])
+    }
+    try store.save(Array(members.reversed()),deleting:[])
+    let db = store.database
+    for center:(Double,Double)? in [nil,(34.1,139)] {
+        let window = SelectionWindow(days:4..<6,terms:[],bounds:nil,center:center,radius:nil)
+        for offset in [0,30,120,150] {
+            let expected = try db.rows(window.page(limit:30,offset:offset),window.arguments.map(RelationStore.Value.text),limit:30)
+            for multiple in [true,false] {
+                let query = WindowCoverage(days:4..<6,group:nil,flag:true,bounds:nil,center:center,radius:nil,
+                                           lanes:groups,limit:30,offset:offset,multiple:multiple)
+                let actual = try db.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit:30)
+                #expect(actual == expected)
+            }
+        }
+    }
+    let window = SelectionWindow(days:4..<6,terms:[],bounds:nil,center:nil,radius:nil)
+    for seed: UInt32 in [0,1,17,43,UInt32.max] {
+        let canonical = window.rotatedPage(seed:seed,lanes:groups,limit:30)
+        let expected = try db.rows(canonical.statement,canonical.arguments.map(RelationStore.Value.text),limit:30)
+        for multiple in [true,false] {
+            let query = WindowCoverage(days:4..<6,group:nil,flag:true,bounds:nil,center:nil,radius:nil,
+                                       lanes:groups,limit:30,seed:seed,multiple:multiple)
+            let actual = try db.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit:30)
+            #expect(actual == expected)
+        }
+    }
+}
+
+@Test func spatialSortAndIndependentBatchesPreserveTies() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let db = store.database
+    for count in [280,820] {
+        let members = (0..<count).map { i in
+            SelectionMember(id:String(1000+i),order:String(i%4),group:"group",flag:true,
+                            latitude:34+Double(i%83)/100,longitude:139,intervals:[1...9],terms:[])
+        }
+        try store.save(members,deleting:[])
+        let extent = try db.rows(WindowCoverage.span,limit:1)
+        #expect(extent.first?.last == .integer(count == 280 ? 0 : 1))
+        for center:(Double,Double)? in [nil,(34.1,139)] {
+            let window = SelectionWindow(days:2..<5,terms:[],bounds:nil,center:center,radius:nil)
+            let expected = try db.rows(window.page(limit:19,offset:260),window.arguments.map(RelationStore.Value.text),limit:19)
+            let query = WindowCoverage(days:2..<5,group:nil,flag:false,bounds:nil,center:center,radius:nil,
+                                       lanes:[],limit:19,offset:260,multiple:count>280)
+            let rows = try db.rows(query.statement,query.arguments.map(RelationStore.Value.text),limit:19)
+            #expect(rows == expected)
+        }
+    }
 }

@@ -505,30 +505,21 @@ distance uses the same 6371 km sphere as the relation planner. A member
 matching two periods occurs once. Identifiers and order break ties. Return
 a bounded page plus its total and read only the requested document keys.
 
-Broad date and spatial windows use a covering projection keyed by the
-current ordered leaf fence. SQL tests interval overlap and computes
-distances. It returns local positions and distances, never matching
-documents. The Database reader merges positions with order as the
-tie-break and resolves keys for the requested slice only. Point requests
-use the exact label index. The stored projection and a named payload
-group are refreshed in the same transaction on import and mutation.
-Neither is a historical snapshot. Reject damaged or missing positions.
+Broad date and spatial windows use the current covering projection inside
+SQLite. The database evaluates gap, flag, bounds and radius predicates, counts
+each member once and orders by distance then binary upper fence and position.
+For rotation, take the earliest appearance in either the original or rotated
+order and interleave category lanes by the caller's category priority in SQL.
+Filtered and covered paths return only selected identifiers and the exact
+total. Empty pages return no rows. Verify ties, gaps, edits, offsets and
+result cardinality before any Swift transformation. Keep the same revision,
+transactional projection maintenance and physical read ceilings.
 
-Evaluate spatial, date and flag predicates on batches of at most twelve
-ordered fences. Slot order is unrelated to rank. Sort the returned fences
-by their binary upper keys before reducing bitsets. Point lookups remain
-indexed. Repeated queries qualify the unchanged half-fence keys separately.
-
-The date window uses the period index to reject empty ranges before
-decoding any fences. An ordered fence maintains category membership and
-a sufficient condition for every member to overlap the query. A dense
-nonspatial request can reuse masks without examining individual facts.
-Mixed dates, period gaps and spatial restrictions require exact tests.
-Edits recompute summaries for the changed fences in their owner transaction.
-The maximum interval span may be reused inside the same verified revision.
-Use it only to bound a first-date existence seek. Residual end dates are
-checked once during mask computation. A stale span is not valid input.
-
-A split can create a fully covered leaf among partially matching neighbors.
-Look up its category masks directly, without row iteration per category.
-The migrated and incrementally updated catalog must pass the same route ceilings.
+Read maximum period width and the multiple-batch flag together under the
+current revision. Omitted hints select the general plan. The one-batch
+plan is valid only with that revision's extent and has at most 12 fences.
+Rank at most 256 distances with a bounded count of preceding pairs in
+SQLite. Stop counting at the end of the requested slice. Larger sets use
+SQLite ordering. For multiple batches count on the packed index and seek
+the page through ordered fences. Dense counts use the maintained coverage
+summary. All intermediate values belong to one SQL statement.

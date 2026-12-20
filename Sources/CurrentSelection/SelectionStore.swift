@@ -54,7 +54,7 @@ public final class SelectionStore {
                      after cursor: (String,String)?, limit: Int) throws -> [String] {
         guard (1...30).contains(limit), terms.count <= 16 else { throw Failure.invalidPage }
         if range == nil && terms.isEmpty {
-            let keys = try database.rows(OrderedLeaves.page,[.text(cursor?.0 ?? ""),.text(cursor?.1 ?? "")],limit: 2)
+            let keys = try database.rows(OrderedLeaves.page(limit:limit),[.text(cursor?.0 ?? ""),.text(cursor?.1 ?? "")],limit: 1)
             let leaves = try keys.map {
                 guard case .text(let packed) = $0.first else { throw Failure.corrupt }
                 return packed
