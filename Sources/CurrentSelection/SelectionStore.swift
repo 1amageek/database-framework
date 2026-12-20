@@ -10,7 +10,7 @@ public final class SelectionStore {
 
     public func install() throws {
         try database.write {
-            for sql in SelectionRelations.schema + OrderedLeaves.tables + OrderedLeaves.maintenance { try database.perform(sql) }
+            for sql in SelectionRelations.schema + OrderedLeaves.tables + WindowIndex.schema + WindowIndex.triggers + OrderedLeaves.maintenance { try database.perform(sql) }
         }
     }
 
@@ -35,7 +35,10 @@ public final class SelectionStore {
                               record.latitude.map(Argument.real) ?? .null, record.longitude.map(Argument.real) ?? .null]
         let dates: [Argument] = [id,.text(periods)]
         let terms: [Argument] = [id,.text(labels)]
-        return zip(SelectionRelations.save, [core,dates,dates,terms,terms]).map { BoundStatement($0,$1) }
+        guard let first = record.intervals.map(\.lowerBound).min(), let last = record.intervals.map(\.upperBound).max()
+        else { throw Failure.invalidMember }
+        let entry = BoundStatement(WindowIndex.update,[id] + core.dropFirst(2) + [.integer(Int64(first)),.integer(Int64(last)),.integer(Int64(record.intervals.count))])
+        return [entry] + zip(SelectionRelations.save, [core,dates,dates,terms,terms]).map { BoundStatement($0,$1) }
     }
 
     public func save(_ records: [SelectionMember], deleting ids: [String]) throws {

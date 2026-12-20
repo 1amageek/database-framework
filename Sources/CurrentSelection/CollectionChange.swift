@@ -39,6 +39,10 @@ public struct CollectionChange: Sendable, Encodable {
                     steps.append(.init(SelectionRelations.erase, [.text(id),.text(key)]))
                 }
             }
+            if original != replacement.documents {
+                steps.append(.init("DELETE FROM document_groups WHERE id=?",[.text(id)]))
+                steps.append(.init(WindowIndex.group,[.text(id)]))
+            }
         }
         steps.append(.init(SelectionRelations.replaceHead, target.bindings + [.text(source.revision),.integer(Int64(source.size))], expecting: [[.text(target.revision)]]))
         statements = steps

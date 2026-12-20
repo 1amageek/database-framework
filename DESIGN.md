@@ -498,3 +498,18 @@ Unfiltered pages use the storage-owned ordered covering leaves. The store
 builds them once on import and installs transactional maintenance before
 exposing a revision. The continuation is the binary (order,id) pair. A page
 reads at most two leaf payloads even when many records share the same order.
+
+The current publication reader uses bound SQLite window queries for exact
+counts, ordered spatial results, day summaries and category lanes. The
+distance uses the same 6371 km sphere as the relation planner. A member
+matching two periods occurs once. Identifiers and order break ties. Return
+a bounded page plus its total and read only the requested document keys.
+
+Broad date and spatial windows use a covering projection keyed by the
+current ordered leaf fence. SQL tests interval overlap and computes
+distances. It returns local positions and distances, never matching
+documents. The Database reader merges positions with order as the
+tie-break and resolves keys for the requested slice only. Point requests
+use the exact label index. The stored projection and a named payload
+group are refreshed in the same transaction on import and mutation.
+Neither is a historical snapshot. Reject damaged or missing positions.

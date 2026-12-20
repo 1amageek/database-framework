@@ -66,3 +66,25 @@ public enum SelectionRelations {
             ordered + predicate + " ORDER BY m.ordering,m.id LIMIT CASE WHEN EXISTS(SELECT 1 FROM candidate) THEN 0 ELSE ?\(index) END)"
     }
 }
+
+extension SelectionRelations {
+    public static var payload: String {
+        "SELECT body AS json_document FROM payloads WHERE id=? AND name=?"
+    }
+    public static func orderedIDs(offset:Int, limit:Int) -> String {
+        "SELECT id FROM members ORDER BY ordering,id LIMIT \(max(0,limit)) OFFSET \(max(0,offset))"
+    }
+}
+
+extension SelectionRelations {
+    public static var nestedPayload: String {
+        "SELECT json_set(body,?3,json(json_extract(body,?3))) AS json_document FROM payloads WHERE id=?1 AND name=?2"
+    }
+}
+
+extension SelectionRelations {
+    public static var group: String {
+        "SELECT json_extract(documents,?2) AS json_primary,json_extract(documents,?3) AS json_local,json_extract(documents,?4) AS json_occurrences FROM document_groups WHERE id=?1"
+    }
+    public static var byLabel: String { "SELECT id FROM labels WHERE label=? LIMIT 2" }
+}

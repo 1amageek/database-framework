@@ -5,7 +5,7 @@ extension SelectionStore {
     /// Import a sealed, checkpointed source into a fresh destination.
     /// Compare both directions before exposing the head. No source view,
     /// attachment or lookup remains on the normal read path.
-    public func migrate(from source: URL, head: SelectionRevision, documents: [String:[String:CollectionItem.Payload]]) throws {
+    public func migrate(from source: URL, head: SelectionRevision, documents: [String:[String:CollectionItem.Payload]], grouping: [String] = []) throws {
         guard source.isFileURL, FileManager.default.fileExists(atPath: source.path),
               try !FileManager.default.fileExists(atPath: source.path + "-wal") ||
               (FileManager.default.attributesOfItem(atPath: source.path + "-wal")[.size] as? NSNumber)?.intValue == 0
@@ -34,13 +34,17 @@ extension SelectionStore {
                 }
                 let count = try database.rows("SELECT count(*) FROM members",limit: 1)
                 guard count == [[.integer(Int64(head.size))]] else { throw Failure.corrupt }
-                for statement in OrderedLeaves.tables + [OrderedLeaves.populate] + OrderedLeaves.maintenance {
+                for statement in OrderedLeaves.tables + WindowIndex.schema + [WindowIndex.importFacts] + WindowIndex.triggers + [OrderedLeaves.populate] + OrderedLeaves.maintenance {
                     try database.perform(statement)
                 }
                 for (id,values) in documents {
                     for (name,payload) in values {
                         try database.perform(SelectionRelations.put,[.text(id),.text(name),.text(payload.digest),.text(payload.body)])
                     }
+                }
+                if !grouping.isEmpty {
+                    for key in grouping { try database.perform("INSERT INTO document_keys VALUES(?)",[.text(key)]) }
+                    try database.perform("INSERT INTO document_groups SELECT id,json_group_object(name,json(body)) FROM payloads WHERE name IN (SELECT name FROM document_keys) GROUP BY id")
                 }
                 let errors = try database.rows("PRAGMA foreign_key_check",limit: 1)
                 guard errors.isEmpty else { throw Failure.corrupt }
