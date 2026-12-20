@@ -211,3 +211,18 @@ import Foundation
     try store.database.perform("DROP TABLE spatial_blocks")
     #expect(throws:RelationStore.Failure.self) { _ = try store.head() }
 }
+
+@Test func oneSpatialBlockNeedsNoSuccessorLookup() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let item = SelectionMember(id:"sample",order:"1",group:"g",flag:false,latitude:35,longitude:139,intervals:[2...7],terms:[])
+    try store.save([item],deleting:[])
+    let db = store.database
+    #expect(try db.rows(SpatialSelection.span,limit:1) == [[.integer(0),.integer(0)]])
+    let window = WindowCoverage(days:2..<4,group:nil,flag:false,bounds:nil,center:(35,139),radius:1,lanes:[],multiple:false)
+    let args = window.arguments.map(RelationStore.Value.text)
+    let plan = try db.rows("EXPLAIN QUERY PLAN "+window.statement,args,limit:120)
+    let seeks = plan.filter { String(describing:$0).contains("SEARCH spatial_blocks") }
+    #expect(seeks.count == 1)
+    #expect(try db.rows(window.statement,args,limit:1) == [[.text("sample"),.integer(1)]])
+}

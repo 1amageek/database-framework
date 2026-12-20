@@ -537,3 +537,6 @@ The native publication owner must verify that the spatial sentinel exists
 before accepting a current revision. Catalogs without the derived index
 require verified migration. For coincident small results, skip pair ranking
 only when the actual projected order is already monotonic.
+When the extent proves there is exactly one spatial block, use the known
+sentinel as the upper fence. A geographic page must seek that block once
+and perform no successor lookup. Verify both the plan and workerd read count.

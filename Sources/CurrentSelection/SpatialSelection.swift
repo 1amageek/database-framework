@@ -59,14 +59,15 @@ public struct SpatialSelection: Sendable {
         distanceOrder = center != nil
     }
 
-    private func matches(radius:String? = nil, reach:String? = nil, partial:Bool = false) -> String {
+    private func matches(radius:String? = nil, reach:String? = nil, partial:Bool = false, single:Bool = false) -> String {
         var low = bottom, high = top
         if let radius {
             let span = "("+radius+")*180.0/(6371*pi())+0.00000001"
             low = "max("+low+","+latitude+"-("+span+"))"
             high = "min("+high+","+latitude+"+("+span+"))"
         }
-        let range = SpatialBlocks.range(south:low,north:high) + (partial ? " AND NOT ("+complete+")" : "")
+        let blocks = single ? "spatial_blocks WHERE north=91 AND east=181 AND fence=''" : SpatialBlocks.range(south:low,north:high)
+        let range = blocks + (partial ? " AND NOT ("+complete+")" : "")
         var intersects = envelope
         if let bound = radius ?? fixedRadius {
             // Along the shortest path |latitude| never exceeds this
@@ -110,7 +111,7 @@ public struct SpatialSelection: Sendable {
         }
         let take = String(limit), skip = String(offset)
         let indices = WindowCoverage.indices(limit,"i")
-        let source = matches()
+        let source = matches(single:single)
         if single {
             let page = WindowCoverage.pageIndex(source,offset:skip,limit:take)
             return "SELECT json_extract(ids,'$['||i||']') AS id,total FROM ("+page+") CROSS JOIN "+indices+" WHERE i<total-"+skip
