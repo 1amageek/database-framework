@@ -200,3 +200,14 @@ import Foundation
     try store.save([member("b",nil,nil,"a")],deleting:["a"])
     try check([])
 }
+
+@Test func publicationRejectsCatalogsWithoutSpatialCoverage() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    try store.database.perform("INSERT INTO collection_head VALUES(1,'start',0,'verified')")
+    #expect(try store.head().size == 0)
+    try store.database.perform("DELETE FROM spatial_blocks WHERE north=91")
+    #expect(throws:SelectionStore.Failure.self) { _ = try store.head() }
+    try store.database.perform("DROP TABLE spatial_blocks")
+    #expect(throws:RelationStore.Failure.self) { _ = try store.head() }
+}

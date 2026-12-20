@@ -100,7 +100,7 @@ public struct WindowCoverage {
     static func pageIndex(_ facts:String,offset:String,limit:String) -> String {
         let natural = "jsonb_group_array(id) AS keys,jsonb_group_array(ordering) AS orders,count(*) AS total"
         // Small sets stay in a bounded SQL value. For extensive searches use
-        // SQLite's sorter. Equal distances retain the ordered source sequence.
+        // SQLite's sorter. Skip pairwise ranking only for verified tie order.
         // Distances lie in [0, pi * 6371]. The fixed width scientific
         // notation preserves binary64 round trips. Slice bytes, avoiding a
         // JSON path walk from the beginning for every comparison.
@@ -109,7 +109,11 @@ public struct WindowCoverage {
         let y = "CAST(substr(dist,y*24+1,24) AS REAL)"
         return """
         SELECT total,0 AS base,CASE
-          WHEN total=1 THEN (SELECT jsonb_group_array(json_extract(keys,'$['||(i+\(offset))||']'))
+          WHEN total=1 OR (lo=hi AND total<=\(slots) AND NOT EXISTS(
+            SELECT 1 FROM \(indices(slots,"x")) WHERE x>0 AND x<total AND
+              (json_extract(orders,'$['||(x-1)||']'),json_extract(keys,'$['||(x-1)||']')) >
+              (json_extract(orders,'$['||x||']'),json_extract(keys,'$['||x||']'))
+          )) THEN (SELECT jsonb_group_array(json_extract(keys,'$['||(i+\(offset))||']'))
             FROM \(indices(30,"i")) WHERE i<\(limit) AND i<total-\(offset))
           WHEN total<=\(slots) THEN (
             SELECT jsonb_group_array(json_extract(selected,'$."'||(i+\(offset))||'"'))

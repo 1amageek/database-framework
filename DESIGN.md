@@ -533,3 +533,7 @@ comparisons, and the general plan uses SQL ordering over the inclusive search
 radius. When all members are located, eligible and coincident, the ordered
 index already gives the correct tie order. Edited blocks without a valid
 coverage summary require exact evaluation in the database.
+The native publication owner must verify that the spatial sentinel exists
+before accepting a current revision. Catalogs without the derived index
+require verified migration. For coincident small results, skip pair ranking
+only when the actual projected order is already monotonic.

@@ -55,6 +55,9 @@ extension SelectionRevision {
 
 extension SelectionStore {
     public func head() throws -> SelectionRevision {
+        // A revision alone cannot qualify a catalog built without the geographic index.
+        let sentinel = try database.rows("SELECT 1 FROM spatial_blocks WHERE north=91 AND east=181 AND fence=''",limit:1)
+        guard sentinel == [[.integer(1)]] else { throw Failure.corrupt }
         let rows = try database.rows(SelectionRelations.head, limit: 1)
         guard let row = rows.first, case .text(let revision) = row[0], case .integer(let count) = row[1],
               case .text(let receipt) = row[2] else { throw Failure.corrupt }
