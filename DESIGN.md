@@ -523,3 +523,9 @@ SQLite. Stop counting at the end of the requested slice. Larger sets use
 SQLite ordering. For multiple batches count on the packed index and seek
 the page through ordered fences. Dense counts use the maintained coverage
 summary. All intermediate values belong to one SQL statement.
+
+For dispersed distances, count the full predicate once while deriving a
+conservative upper bound on the last required distance. Sorting only
+members within the inclusive bound preserves totals, ties and later pages.
+When no smaller bound is sufficient the full matching range remains valid.
+The caller receives neither the distance distribution nor intermediate keys.

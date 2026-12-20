@@ -38,9 +38,21 @@ public struct WindowCoverage {
             let located = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+spatial.1+" AS km,a,b,pos FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
             statement = SelectionWindow.rotation(located, order:"km,a,b,pos", seed:seed, lanes:lanes, limit:limit, args:&args)
         } else if multiple != false {
-            let unordered = "SELECT "+spatial.1+" AS km FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
+            // OFFSET 0 preserves the candidate coroutine. All histogram
+            // bins then consume the same computed distance for each row.
+            let packed = " FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
+            let measurements = "SELECT "+spatial.1+" AS km"+packed+" LIMIT -1 OFFSET 0"
             let statistics: String
-            if group == nil && !flag && bounds == nil && center == nil && radius == nil {
+            if center != nil {
+                // Powers of two cover the sphere. A bin with at least
+                // offset + limit matches contains the entire requested page.
+                // Retain the boundary itself so that ties remain exact.
+                let thresholds = (0..<15).map { String(1 << $0) }
+                let cut = thresholds.map { upper in
+                    "WHEN count(*) FILTER(WHERE km<="+upper+")>="+skip+"+"+take+" THEN "+upper
+                }.joined(separator:" ")
+                statistics = "SELECT count(*) AS total,min(km) AS lo,max(km) AS hi,CASE "+cut+" ELSE max(km) END AS cutoff FROM ("+measurements+")"
+            } else if group == nil && !flag && bounds == nil && radius == nil {
                 statistics = """
                 SELECT coalesce(sum(CASE WHEN json_extract(items,'$[3]')=1
                     AND json_extract(items,'$[1]')<=\(high) AND json_extract(items,'$[2]')>=\(low)
@@ -49,13 +61,20 @@ public struct WindowCoverage {
                   ) END),0) AS total FROM (\(OrderedLeaves.windows))
                 """
             } else {
-                statistics = "SELECT count(*) AS total"+(center == nil ? "" : ",min(km) AS lo,max(km) AS hi")+" FROM ("+unordered+")"
+                statistics = "SELECT count(*) AS total"+packed
             }
             let slice = " LIMIT "+take+" OFFSET "+skip
             let head = "(SELECT jsonb_group_array(id) FROM (SELECT id FROM ("+facts+")"+slice+"))"
             let selected: String
-            if center != nil {
-                let ranked = "SELECT id FROM ("+facts+") ORDER BY km,a,b,pos"+slice
+            if let center {
+                // Great-circle distance bounds the latitude difference.
+                // Widen the prefilter slightly to keep boundary ties.
+                args.append(String(center.0))
+                let latitude = "CAST(?"+String(args.count)+" AS REAL)"
+                let band = "abs("+field(3)+"-"+latitude+")<=cutoff*180.0/(6371*pi())+0.00000001"
+                let candidates = "SELECT "+field(0)+" AS id,"+spatial.1+" AS km,a,b,pos FROM ("+OrderedLeaves.windows +
+                    ") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+band+" AND "+predicate+" LIMIT -1 OFFSET 0"
+                let ranked = "SELECT id FROM ("+candidates+") WHERE km<=cutoff ORDER BY km,a,b,pos"+slice
                 selected = "CASE WHEN lo=hi THEN "+head+" ELSE (SELECT jsonb_group_array(id) FROM ("+ranked+")) END"
             } else {
                 selected = head
