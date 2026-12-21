@@ -62,3 +62,11 @@ application declarations through StorageKit. Resolve every name before
 publication. Reject duplicate commands, unknown fields and invalid arity.
 The driver executes each operation once inside the caller's synchronous
 transaction and propagates errors. Schema installation is explicit.
+
+### Hosted reads and contributions
+
+The hosted catalog declares ordered membership and bounded inspection pages
+as single operations. The contribution declaration pairs a counter update
+with its associated flag union on the caller's synchronous transaction.
+Neither operation may be registered in isolation on a declaration error.
+Test prior-source retention, repeated observations and rollback.

@@ -24,3 +24,26 @@ public struct OperationCatalog {
         guard operation.bindings == arguments else { throw Failure.argumentCount }
     }
 }
+
+extension OperationCatalog {
+    /// Registers a transaction's counter update and union of observed flags together.
+    public mutating func registerContributions(
+        _ name: String, state: HostedModel, flags: String, retain dimension: String,
+        totals: HostedModel, counters: [(name: String, required: Int, any: Int)]
+    ) throws {
+        let commands = try state.contribution(flags:flags, retaining:dimension, totals:totals, counters:counters)
+        var proposed = self
+        try proposed.register(name + "Contribution",commands.increment)
+        try proposed.register(name + "State",commands.merge)
+        self = proposed
+    }
+
+    /// Registers the three bounded inspection forms as a single capability.
+    public mutating func registerInspection(_ name: String) throws {
+        var proposed = self
+        try proposed.register(name + "First",StoreDiagnostics.page(after:false))
+        try proposed.register(name + "Next",StoreDiagnostics.page(after:true))
+        try proposed.register(name + "Keys",StoreDiagnostics.requestedValues)
+        self = proposed
+    }
+}
