@@ -220,7 +220,7 @@ extension QueryExecutor {
         var result: [T] = []
         var cursor: QueryPageCursor?
         repeat {
-            try Task.checkCancellation()
+            if Task.isCancelled { throw CancellationError() }
             let page = try await page(size: min(maximum - result.count, pageSize), after: cursor)
             result.append(contentsOf: page.items)
             cursor = page.nextCursor

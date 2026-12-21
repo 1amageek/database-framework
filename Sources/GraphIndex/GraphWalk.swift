@@ -82,7 +82,7 @@ public enum GraphWalk {
               state.edges == edges, state.bytes == bytes else { throw Failure.invalidCursor }
         var output = [[Record]]()
         while output.count < size, let branch = state.pending.popLast() {
-            try Task.checkCancellation()
+            if Task.isCancelled { throw CancellationError() }
             let arcs = try await expand(branch.node, state.remaining)
             guard arcs.count <= state.remaining else { throw Failure.exhausted }
             state.remaining -= arcs.count
@@ -100,7 +100,7 @@ public enum GraphWalk {
             }
             if !branch.path.isEmpty { output.append(branch.path) }
         }
-        try Task.checkCancellation()
+        if Task.isCancelled { throw CancellationError() }
         return Page(values: output, next: state.pending.isEmpty ? nil : state)
     }
 }

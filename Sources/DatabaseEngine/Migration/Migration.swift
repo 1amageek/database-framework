@@ -1009,7 +1009,7 @@ public struct MigrationContext: Sendable {
                         let limit = min(batchSize,4096)
                         var last: String?
                         repeat {
-                            try Task.checkCancellation()
+                            if Task.isCancelled { throw CancellationError() }
                             let filters = last.map { [RelationPlan.Filter(0,.greater,.text($0))] } ?? []
                             let page = try await self.withAuthorizedTransaction(configuration:.readOnly) { transaction in
                                 let rows = try await ScalarRows(layout,items:info.subspace.subspace(SubspaceKey.items),transaction:transaction)

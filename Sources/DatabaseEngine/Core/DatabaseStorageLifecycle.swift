@@ -26,7 +26,8 @@ final class DatabaseStorageLifecycle: Sendable {
     }
 
     private let storageEngine: any StorageEngine
-    var supportsSQLRows: Bool { storageEngine is any SQLRowStorageEngine }
+    /// The capability of the engine owned for this container's lifetime.
+    var admitsSQLRows: Bool { storageEngine.admitsSQLRows }
     private let state = Mutex(State())
 
     init(storageEngine: any StorageEngine) {
