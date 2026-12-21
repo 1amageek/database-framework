@@ -66,3 +66,8 @@ extension DBContainer {
         )
     }
 }
+
+extension DatabaseContext {
+    /// The owner's monotonic time source for enforcing a request deadline.
+    public var executionClock: any StorageMonotonicClock { container.monotonicClock }
+}

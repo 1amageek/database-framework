@@ -35,7 +35,7 @@ import Testing
     try db.perform("INSERT INTO storagekit_relation_101 VALUES(1,0,'a','1','g',0,NULL,NULL)")
     try db.perform("INSERT INTO storagekit_relation_102 VALUES(1,0,0,1,3)")
     try db.perform("INSERT INTO storagekit_relation_103 VALUES(1,0,0,'north')")
-    let store = try SelectionStore(path: path.path)
+    let store = try SelectionStore(creating: path.path)
     let a = SelectionRevision(revision: "a",receipt: "first",size: 1)
     let b = SelectionRevision(revision: "b",receipt: "second",size: 1)
     try store.migrate(from: source,head: a, documents: ["a":["ja":.init(digest: "1",body: "{}")]])

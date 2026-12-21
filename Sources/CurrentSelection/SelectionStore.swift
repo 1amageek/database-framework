@@ -6,7 +6,18 @@ public final class SelectionStore {
     let database: RelationStore
     typealias Argument = BoundStatement.Parameter
 
-    public init(path: String) throws { database = try RelationStore(path: path) }
+    /// Opens an existing writable collection. Creation must be explicit.
+    public init(path: String) throws {
+        database = try RelationStore(path: path, create: path == ":memory:")
+    }
+
+    /// Starts a new collection before installation or an initial migration.
+    public init(creating path: String) throws {
+        guard !FileManager.default.fileExists(atPath: path) else { throw Failure.invalidChange }
+        database = try RelationStore(path: path)
+    }
+
+    init(snapshot: RelationStore) { database = snapshot }
 
     public func install() throws {
         try database.write {

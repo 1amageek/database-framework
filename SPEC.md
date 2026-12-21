@@ -39,3 +39,18 @@ not repeat candidate predicate evaluation. Compare all nonempty cells
 against the relational oracle and require fewer than 300,000 VM steps for
 the unfiltered month on the fixed December fixture. Preserve the read
 limits on the deployed host.
+
+### Collection queries and offline projection
+
+The application supplies model paths, filters, order policy and requested
+capacity. Framework resolves the immutable head, chooses the covering or
+spatial plan, executes the bound reads and validates the complete page,
+total, ordered documents, daily counts and dated continuation. Reject stale
+or malformed requests, duplicate IDs, incorrect order, missing data and
+truncated replies. No candidate scan or sorting in the caller. The embedded
+adapter and SQL text stay behind a compiled module boundary.
+For offline migration open a read-only snapshot shared by the collection and
+its auxiliary relations. Project declared fields in key order, using bounded
+seeks with bound scalar inputs. Reject malformed identifiers and partial
+joins. Never create an absent source. Exercise snapshot isolation, malformed
+reads, compound continuation and the hosted execution path.

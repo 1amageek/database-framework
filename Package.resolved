@@ -60,7 +60,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/1amageek/storage-kit.git",
       "state" : {
-        "revision" : "e238f51600bb5aa196f3c179f33d6722311b027e"
+        "revision" : "8e50a13d14b97c3148702b7c0d202b88852df95a"
       }
     },
     {

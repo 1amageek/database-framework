@@ -120,7 +120,7 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/1amageek/storage-kit.git",
-            revision: "e238f51600bb5aa196f3c179f33d6722311b027e"
+            revision: "8e50a13d14b97c3148702b7c0d202b88852df95a"
         ),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.7.0"),
         .package(url: "https://github.com/apple/swift-metrics.git", from: "2.7.0"),
@@ -553,6 +553,9 @@ let package = Package(
                 .product(
                     name: "FDBStorage", package: "storage-kit",
                     condition: .when(platforms: foundationDBClientPlatforms, traits: ["FoundationDB"])),
+                .product(
+                    name: "StorageKitSystemClock", package: "storage-kit",
+                    condition: .when(platforms: nativeRuntimePlatforms, traits: ["SQLite"])),
                 .product(
                     name: "SQLiteStorage", package: "storage-kit",
                     condition: .when(platforms: nativeRuntimePlatforms, traits: ["SQLite"])),

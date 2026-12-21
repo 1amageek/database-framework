@@ -3,6 +3,7 @@
 import DatabaseEngine
 import SQLiteStorage
 import StorageKit
+import StorageKitSystemClock
 
 extension DBContainer {
     /// Create a container backed by SQLite for on-device use.
@@ -15,7 +16,7 @@ extension DBContainer {
     public static func sqlite(
         for schema: Schema,
         path: String,
-        monotonicClock: any StorageMonotonicClock,
+        monotonicClock: any StorageMonotonicClock = SystemStorageClock(),
         wallClock: any WallClock,
         runtimeConfiguration: DatabaseRuntimeConfiguration,
         security: SecurityConfiguration = .enabled()
@@ -28,6 +29,19 @@ extension DBContainer {
             runtimeConfiguration: runtimeConfiguration,
             security: security
         )
+    }
+
+    /// Opens a versioned file with a system monotonic clock and the supplied migration plan.
+    public static func sqlite<S: VersionedSchema, P: SchemaMigrationPlan>(
+        for schema: S.Type, migrationPlan: P.Type, path: String,
+        wallClock: any WallClock, runtimeConfiguration: DatabaseRuntimeConfiguration,
+        security: SecurityConfiguration = .enabled()
+    ) async throws -> DBContainer {
+        try await open(
+            for: schema, migrationPlan: migrationPlan,
+            configuration: SQLiteStorageEngine.Configuration.file(path),
+            monotonicClock: SystemStorageClock(), wallClock: wallClock,
+            runtimeConfiguration: runtimeConfiguration, security: security)
     }
 
     /// Create a container backed by in-memory SQLite (for testing).
