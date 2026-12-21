@@ -52,6 +52,8 @@ public struct WindowCoverage {
         """
     }
 
+    /// Whether all candidates fit on one physical page in this snapshot.
+    private let singlePage: Bool
     private let projection: String
     public private(set) var total: String
     public static let span = "SELECT coalesce(max(last-first),0) AS span,EXISTS(SELECT 1 FROM window_pages WHERE page>0) AS multiple FROM periods INDEXED BY widest_period"
@@ -62,6 +64,7 @@ public struct WindowCoverage {
     public init(days: Range<Int>, group: String?, flag: Bool, bounds: [Double]?,
                 center: (Double,Double)?, radius: Double?, lanes: [String], longestPeriod:Int? = nil,
                 limit: Int = 30, offset: Int = 0, seed: UInt32? = nil, multiple:Bool? = nil, labels:[String] = [], includedGroups:[String] = []) {
+        singlePage = multiple == false
         if center != nil || bounds != nil || radius != nil {
             let query = SpatialSelection(days:days,group:group,flag:flag,bounds:bounds,center:center,radius:radius,labels:labels,includedGroups:includedGroups)
             filterArguments = query.arguments
@@ -373,19 +376,33 @@ extension WindowCoverage {
             let sums = (0..<31).map { "sum(weight) FILTER(WHERE category=\(key) AND mask & \(1 << $0))" }
             cells.append("jsonb_array("+sums.joined(separator:",")+")")
         }
-        // A shared interval pattern needs only one count per category. If
-        // patterns differ, compute exact cells without a per-member sorter.
-        let sql = """
-        SELECT day+\(first) AS d,json_extract(names,'$['||lane||']') AS category,
-               CASE WHEN low=high THEN CASE WHEN low & (1<<day)
-                 THEN json_extract(counts,'$['||lane||']') ELSE 0 END
-                 ELSE json_extract(cells,'$['||lane||']['||day||']') END AS total
-        FROM (SELECT *,CASE WHEN low<>high THEN
+        // One page bounds the cost of evaluating all output cells. Avoid
+        // repeating a mixed schedule or an exact spatial intersection.
+        // Across many pages a common mask replaces 31 sums per category.
+        let aggregate: String
+        let value = "json_extract(cells,'$['||lane||']['||day||']')"
+        let cell: String
+        if singlePage {
+            aggregate = "SELECT jsonb_array("+cells.joined(separator:",")+") AS cells FROM ("+masks+")"
+            cell = value
+        } else {
+            aggregate = """
+            SELECT *,CASE WHEN low<>high THEN
               (SELECT jsonb_array(\(cells.joined(separator:","))) FROM (\(masks))) END AS cells
               FROM (SELECT min(mask) AS low,max(mask) AS high,
-                    jsonb_array(\(categories.joined(separator:","))) AS names,
                     jsonb_array(\(counts.joined(separator:","))) AS counts FROM (\(masks)))
-              LIMIT -1 OFFSET 0)
+              LIMIT -1 OFFSET 0
+            """
+            cell = """
+            CASE WHEN low=high THEN CASE WHEN low & (1<<day)
+                THEN json_extract(counts,'$['||lane||']') ELSE 0 END
+                ELSE \(value) END
+            """
+        }
+        let sql = """
+        SELECT day+\(first) AS d,json_extract(jsonb_array(\(categories.joined(separator:","))),'$['||lane||']') AS category,
+               \(cell) AS total
+        FROM (\(aggregate))
         CROSS JOIN \(Self.indices(31,"day")) CROSS JOIN \(Self.indices(lanes.count,"lane"))
         WHERE total>0
         """

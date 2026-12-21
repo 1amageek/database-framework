@@ -32,3 +32,10 @@ contributes once per matching day, including when two occurrences overlap.
 The ordered and spatial projections share the same weighted count operation.
 The 50,000 uniform interval, mixed spatial fixture must use under 500,000 VM
 steps for world and Japan daily selections with exact reference parity.
+
+The 490-member mixed schedule must also benefit. The single-page daily statement
+evaluates the selected interval projection once. Category fan-out must
+not repeat candidate predicate evaluation. Compare all nonempty cells
+against the relational oracle and require fewer than 300,000 VM steps for
+the unfiltered month on the fixed December fixture. Preserve the read
+limits on the deployed host.

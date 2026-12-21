@@ -394,3 +394,42 @@ import Foundation
     #expect(measured.rows == [[.integer(1),.text("g"),.integer(1000)],[.integer(2),.text("g"),.integer(2000)],[.integer(3),.text("g"),.integer(1000)]])
     #expect(measured.steps < 50000)
 }
+
+/// Mixed calendars must read the input page once, including members with gaps.
+@Test func mixedDailyCountsConsumeOnePageOnce() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    let events = [
+        SelectionMember(id:"a",order:"0",group:"g",flag:true,latitude:35,longitude:139,
+                        intervals:[1...2, 2...2, 4...4],terms:[]),
+        SelectionMember(id:"b",order:"1",group:"h",flag:true,latitude:35,longitude:139,
+                        intervals:[2...2],terms:[])
+    ]
+    try store.save(events,deleting:[])
+    for box in [nil,[120.0, 25.0, 150.0, 46.0]] {
+        let plan = WindowCoverage(days:1..<5,group:nil,flag:false,bounds:box,
+            center:nil,radius:nil,lanes:[],multiple:false)
+        let query = try #require(plan.dailyCounts(first:1,lanes:["g","h"]))
+        let values = query.arguments.map(RelationStore.Value.text)
+        let cells = try store.database.rows(query.statement,values,limit:62)
+        #expect(cells == [[.integer(1),.text("g"),.integer(1)],[.integer(2),.text("g"),.integer(1)],
+                          [.integer(2),.text("h"),.integer(1)],[.integer(4),.text("g"),.integer(1)]])
+        let steps = try store.database.rows("EXPLAIN QUERY PLAN "+query.statement,values,limit:500)
+        let name = box == nil ? "window_pages" : "spatial_blocks"
+        let sources = steps.filter { row in
+            guard case .text(let detail) = row.last else { return false }
+            return detail.contains(name)
+        }
+        // A spatial range uses one key seek for its upper fence and
+        // one bounded traversal. Only the traversal evaluates members.
+        if box != nil {
+            #expect(sources.count == 2)
+            #expect(sources.filter { row in
+                guard case .text(let detail) = row.last else { return false }
+                return detail.contains("north<?")
+            }.count == 1)
+        } else {
+            #expect(sources.count == 1)
+        }
+    }
+}
