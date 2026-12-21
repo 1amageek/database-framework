@@ -10,7 +10,7 @@ public struct SpatialSelection: Sendable {
     public let arguments: [String]
     private let predicate, km, bottom, top, latitude: String
     private let distanceOrder, unrestricted: Bool
-    private let envelope, longitude: String
+    private let envelope, longitude, longitudeTest: String
     private let containment: String
     private let fixedRadius: String?
 
@@ -63,9 +63,15 @@ public struct SpatialSelection: Sendable {
             containment = unrestricted ? "1" : "0"
         }
         if box, let bounds {
-            envelope = "(summary->>3>=CAST(?3 AS REAL) " + (bounds[2] >= bounds[0] ? "AND" : "OR") + " summary->>2<=CAST(?5 AS REAL))"
+            func intersects(_ min:String, _ max:String) -> String {
+                "("+max+">=CAST(?3 AS REAL) " + (bounds[2] >= bounds[0] ? "AND" : "OR") + " "+min+"<=CAST(?5 AS REAL))"
+            }
+            envelope = intersects("summary->>2","summary->>3")
+            let lon = "json_extract(data,'$['||pos||'][4]')"
+            longitudeTest = intersects(lon,lon)
         } else {
             envelope = "1"
+            longitudeTest = "1"
         }
         arguments = args
         predicate = tests.joined(separator:" AND ")
@@ -96,7 +102,7 @@ public struct SpatialSelection: Sendable {
         let projection = columns.enumerated().map { index,name in
             "json_extract(data,'$['||pos||'][\(index)]') AS "+name
         }.joined(separator:",")
-        let output = periods ? "id,category,firstDay AS lo,lastDay AS hi,parts,spans" : "id,ordering,category,"+km+" AS km"
+        let output = periods ? "id,category,firstDay AS lo,lastDay AS hi,parts,spans,1 AS weight" : "id,ordering,category,"+km+" AS km"
         let outer = reach == nil ? "" : "r,"
         let source = reach.map { "(SELECT "+$0+" AS r LIMIT -1 OFFSET 0) CROSS JOIN " } ?? ""
         let range = partial ? "WHERE " : "FROM "+source+blocks+" AND "
@@ -172,7 +178,17 @@ public struct SpatialSelection: Sendable {
         """
     }
 
-    var intervals: String { matches(periods:true) }
+    var intervals: String {
+        if containment == "0" { return matches(periods:true) }
+        let fast = "(("+containment+") AND json_type(summary,'$[8]') IS 'array')"
+        let source = """
+        SELECT \(fast) AS fast,CASE WHEN \(fast) THEN jsonb_extract(summary,'$[8]') ELSE jsonb(points) END AS data
+        FROM \(SpatialBlocks.range(south:bottom,north:top))
+        AND (summary IS NULL OR (summary->>1>=\(bottom) AND summary->>0<=\(top) AND \(envelope)))
+        """
+        let exact = "json_extract(data,'$['||pos||'][3]') BETWEEN "+bottom+" AND "+top+" AND "+longitudeTest
+        return WindowCoverage.intervals(source:source,capacity:SpatialBlocks.capacity,exact:exact)
+    }
 
     var members:String { matches() }
 

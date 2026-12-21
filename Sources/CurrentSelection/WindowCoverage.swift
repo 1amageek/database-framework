@@ -26,6 +26,32 @@ public struct WindowCoverage {
         """
     }
 
+    // Use two bounded digit ranges. Empty suffixes skip the entire inner
+    // loop, including for a 600-point block represented by one frequency.
+    static func intervals(source: String, capacity: Int, exact: String) -> String {
+        let width = capacity > 60 ? 24 : 8
+        let groups = indices((capacity + width - 1) / width, "section")
+        let slots = indices(width,"unit")
+        func field(_ n: Int) -> String { "json_extract(data,'$['||pos||'][\(n)]')" }
+        return """
+        SELECT CASE WHEN fast=0 THEN \(field(0)) END AS id,
+               CASE WHEN fast THEN \(field(0)) ELSE \(field(1)) END AS category,
+               CASE WHEN fast THEN \(field(1)) ELSE \(field(5)) END AS lo,
+               CASE WHEN fast THEN \(field(2)) ELSE \(field(6)) END AS hi,
+               CASE WHEN fast THEN 1 ELSE \(field(7)) END AS parts,
+               CASE WHEN fast=0 THEN \(field(8)) END AS spans,
+               CASE WHEN fast THEN \(field(3)) ELSE 1 END AS weight
+        FROM (SELECT data,fast,section*\(width)+unit AS pos
+              FROM (\(source) LIMIT -1 OFFSET 0)
+              CROSS JOIN \(groups) CROSS JOIN \(slots)
+              WHERE section*\(width)<json_array_length(data)
+                AND section*\(width)+unit<json_array_length(data)) point
+        WHERE lo<=CAST(?2 AS INTEGER) AND hi>=CAST(?1 AS INTEGER)
+          AND (fast OR (\(exact) AND (parts=1 OR lo>=CAST(?1 AS INTEGER) OR hi<=CAST(?2 AS INTEGER)
+               OR \(overlaps("spans","parts",field(0),"CAST(?1 AS INTEGER)","CAST(?2 AS INTEGER)")))))
+        """
+    }
+
     private let projection: String
     public private(set) var total: String
     public static let span = "SELECT coalesce(max(last-first),0) AS span,EXISTS(SELECT 1 FROM window_pages WHERE page>0) AS multiple FROM periods INDEXED BY widest_period"
@@ -76,8 +102,14 @@ public struct WindowCoverage {
         let predicate = clauses.joined(separator:" AND ")
         let source = Self.orderedSource(multiple)
         let facts = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,0 AS km,a,b,pos FROM ("+source+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
-        projection = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+field(5)+" AS lo,"+field(6)+" AS hi,"+field(7)+" AS parts,"+field(8)+" AS spans FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
-        total = "SELECT count(*) AS total FROM ("+projection+")"
+        let exact = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+field(5)+" AS lo,"+field(6)+" AS hi,"+field(7)+" AS parts,"+field(8)+" AS spans,1 AS weight FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
+        if group == nil && !flag && labels.isEmpty && !days.isEmpty {
+            let data = "SELECT json_type(items,'$[9]') IS 'array' AS fast,coalesce(jsonb_extract(items,'$[9]'),jsonb_extract(items,'$[0]')) AS data FROM ("+OrderedLeaves.windows+")"
+            projection = Self.intervals(source:data,capacity:60,exact:"1")
+        } else {
+            projection = exact
+        }
+        total = "SELECT count(*) AS total FROM ("+exact+")"
         let take = String(max(0,limit))
         let skip = String(max(0,offset))
         let positions = Self.indices(max(1,min(30,limit)), "i")
@@ -322,7 +354,7 @@ extension WindowCoverage {
         let end = first + 30
         let match = Self.overlaps("spans","parts","item.id","(day+\(first))","(day+\(first))")
         let masks = """
-        SELECT category,CASE WHEN parts=1
+        SELECT category,weight,CASE WHEN parts=1
           THEN ((1<<(min(hi,\(end))-\(first)+1))-1) & ~((1<<(max(lo,\(first))-\(first)))-1)
           ELSE (SELECT coalesce(sum(1<<day),0) FROM \(Self.indices(31,"day"))
                 WHERE day+\(first) BETWEEN lo AND hi AND \(match)) END AS mask
@@ -337,8 +369,8 @@ extension WindowCoverage {
             args.append(lane)
             let key = "?" + String(args.count)
             categories.append(key)
-            counts.append("count(*) FILTER(WHERE category=\(key))")
-            let sums = (0..<31).map { "count(*) FILTER(WHERE category=\(key) AND mask & \(1 << $0))" }
+            counts.append("sum(weight) FILTER(WHERE category=\(key))")
+            let sums = (0..<31).map { "sum(weight) FILTER(WHERE category=\(key) AND mask & \(1 << $0))" }
             cells.append("jsonb_array("+sums.joined(separator:",")+")")
         }
         // A shared interval pattern needs only one count per category. If

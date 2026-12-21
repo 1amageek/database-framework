@@ -71,6 +71,11 @@ extension SelectionStore {
             for name in ["locate_member","drop_location","reorder_location","move_location","clear_location","place_location"] {
                 try database.perform("DROP TRIGGER IF EXISTS "+name)
             }
+            for name in ["remove_window", "add_window", "drop_fact", "change_fact"] {
+                try database.perform("DROP TRIGGER IF EXISTS "+name)
+            }
+            try database.perform(WindowIndex.restoreFrequencies)
+            for statement in WindowIndex.triggers { try database.perform(statement) }
             try database.perform("DROP TABLE spatial_blocks")
             for statement in WindowIndex.spatialStorage { try database.perform(statement) }
             let proof = try database.rows("""

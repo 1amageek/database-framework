@@ -22,3 +22,13 @@ within the same graph, predicate, direction, start and walk budget. It retains
 the unresolved frontier and charges work across pages. Budget exhaustion is a
 failure, not a successful end. The caller reauthorizes the scope on each use.
 Check interruption before expanding a vertex and before returning a page.
+
+## Weighted daily selection
+
+Daily queries may replace covered members by frequencies only for a proven
+contained block, exact filter and complete period tuple. Edge blocks, holes,
+uncovered predicates and missing summaries use the exact selection. A member
+contributes once per matching day, including when two occurrences overlap.
+The ordered and spatial projections share the same weighted count operation.
+The 50,000 uniform interval, mixed spatial fixture must use under 500,000 VM
+steps for world and Japan daily selections with exact reference parity.

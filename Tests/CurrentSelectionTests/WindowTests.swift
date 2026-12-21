@@ -1,4 +1,4 @@
-import RelationStore
+@_spi(Verification) import RelationStore
 import Testing
 import Foundation
 @_spi(Verification) @testable import CurrentSelection
@@ -378,4 +378,19 @@ import Foundation
         #expect(cells.contains([.integer(2),.text("red"),.integer(box == nil ? 2 : 1)]))
         #expect(cells.contains([.integer(3),.text("blue"),.integer(1)]))
     }
+}
+
+@Test func dailyWorkFollowsDistinctIntervalsInContainedBlocks() throws {
+    let db = try RelationStore(path: ":memory:")
+    for statement in SpatialBlocks.schema { try db.perform(statement) }
+    try db.perform("CREATE TABLE periods(id TEXT,first INTEGER,last INTEGER)")
+    try db.perform(SpatialBlocks.populate(from: """
+        WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<1999)
+        SELECT json_array(printf('%05d',i),'g',1,35,139,1+i%2,2+i%2,1) AS point FROM seq
+        """))
+    let query = WindowCoverage(days:1..<4,group:nil,flag:false,bounds:[125,26,149,46],center:nil,radius:nil,lanes:[])
+    let daily = try #require(query.dailyCounts(first:1,lanes:["g"]))
+    let measured = try db.measuredRows(daily.statement,daily.arguments.map(RelationStore.Value.text),limit:31)
+    #expect(measured.rows == [[.integer(1),.text("g"),.integer(1000)],[.integer(2),.text("g"),.integer(2000)],[.integer(3),.text("g"),.integer(1000)]])
+    #expect(measured.steps < 50000)
 }

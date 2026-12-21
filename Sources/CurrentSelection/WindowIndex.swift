@@ -12,14 +12,21 @@ enum WindowIndex {
     private static func summarized(_ facts:String) -> String {
         """
         (SELECT (SELECT json_array(json(entries),max(lo),min(hi),max(parts),json_array_length(entries),json_group_object(category,mask),
-                         coalesce(sum(photos),0),json_group_object(category,amount),json_group_object(category,photos))
+                         coalesce(sum(photos),0),json_group_object(category,amount),json_group_object(category,photos),
+                         CASE WHEN count(*) BETWEEN 1 AND 32 AND max(parts)=1 AND min(uniform)=1
+                              THEN json_group_array(json_array(category,lo,hi,amount)) END)
                   FROM (SELECT json_extract(value,'$[1]') AS category,CAST(sum(1<<key) AS TEXT) AS mask,count(*) AS amount,sum(json_extract(value,'$[2]')) AS photos,
                                max(json_extract(value,'$[5]')) AS lo,min(json_extract(value,'$[6]')) AS hi,
-                               max(json_extract(value,'$[7]')) AS parts
+                               max(json_extract(value,'$[7]')) AS parts,
+                               min(value->>5)=max(value->>5) AND min(value->>6)=max(value->>6) AS uniform
                         FROM json_each(entries) GROUP BY 1))
-         FROM (SELECT \(facts) AS entries))
+         FROM (SELECT \(facts) AS entries LIMIT -1 OFFSET 0))
         """
     }
+    static var restoreFrequencies: String {
+        "UPDATE window_leaves SET items=" + summarized("json_extract(items,'$[0]')")
+    }
+
     static var contents: String {
         summarized("(SELECT json_group_array(json(fact) ORDER BY pos) FROM "+OrderedLeaves.windowPositions+" CROSS JOIN window_facts f ON f.id=json_extract(NEW.entries,'$['||pos||'][1]') WHERE pos<json_array_length(NEW.entries))")
     }
