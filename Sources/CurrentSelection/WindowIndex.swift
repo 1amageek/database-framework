@@ -11,8 +11,9 @@ enum WindowIndex {
     ] + OrderedLeaves.batchStorage }
     private static func summarized(_ facts:String) -> String {
         """
-        (SELECT (SELECT json_array(json(entries),max(lo),min(hi),max(parts),json_array_length(entries),json_group_object(category,mask))
-                  FROM (SELECT json_extract(value,'$[1]') AS category,CAST(sum(1<<key) AS TEXT) AS mask,
+        (SELECT (SELECT json_array(json(entries),max(lo),min(hi),max(parts),json_array_length(entries),json_group_object(category,mask),
+                         coalesce(sum(photos),0),json_group_object(category,amount),json_group_object(category,photos))
+                  FROM (SELECT json_extract(value,'$[1]') AS category,CAST(sum(1<<key) AS TEXT) AS mask,count(*) AS amount,sum(json_extract(value,'$[2]')) AS photos,
                                max(json_extract(value,'$[5]')) AS lo,min(json_extract(value,'$[6]')) AS hi,
                                max(json_extract(value,'$[7]')) AS parts
                         FROM json_each(entries) GROUP BY 1))

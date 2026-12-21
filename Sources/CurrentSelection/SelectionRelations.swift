@@ -87,3 +87,16 @@ extension SelectionRelations {
     }
     public static var byLabel: String { "SELECT id FROM labels WHERE label=? LIMIT 2" }
 }
+
+extension SelectionRelations {
+    /// The first three parameters describe the projection. The remaining
+    /// bindings are nonempty identifiers in request order, padded with "".
+    public static var orderedDocuments: String {
+        let keys = (4...33).map { "(?"+String($0)+")" }.joined(separator:",")
+        return """
+        SELECT /*batch*/ d.id AS batchKey,json_extract(documents,?1) AS json_primary,
+          json_extract(documents,?2) AS json_local,json_extract(documents,?3) AS json_occurrences
+        FROM (VALUES \(keys)) CROSS JOIN document_groups d ON d.id=column1 WHERE column1<>''
+        """
+    }
+}

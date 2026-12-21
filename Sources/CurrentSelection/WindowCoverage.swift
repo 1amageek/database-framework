@@ -76,17 +76,20 @@ public struct WindowCoverage {
         let skip = String(max(0,offset))
         let positions = Self.indices(max(1,min(30,limit)), "i")
         if let seed, !lanes.isEmpty && center == nil {
-            statement = Self.rotated(facts,seed:seed,lanes:lanes,limit:take,args:&args)
+            statement = multiple == false ? Self.singleBatch(facts,seed:seed,lanes:lanes,limit:take,args:&args) : Self.rotated(predicate:predicate, flag:flag, summarized:group == nil && labels.isEmpty,
+                                     seed:seed,lanes:lanes,limit:take,args:&args)
         } else if multiple != false {
             let packed = " FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
             let statistics: String
-            if group == nil && !flag && labels.isEmpty {
+            if group == nil && labels.isEmpty {
+                let leafCount = flag ? 6 : 4
                 statistics = """
-                SELECT coalesce(sum(CASE WHEN json_extract(items,'$[3]')=1
+                SELECT leaf_count AS total FROM (SELECT coalesce(sum(CASE WHEN json_extract(items,'$[3]')=1
                     AND json_extract(items,'$[1]')<=\(high) AND json_extract(items,'$[2]')>=\(low)
-                  THEN json_extract(items,'$[4]') ELSE (
+                  AND json_type(items,'$[\(leafCount)]')='integer'
+                  THEN json_extract(items,'$[\(leafCount)]') ELSE (
                     SELECT count(*) FROM \(OrderedLeaves.windowPositions) WHERE \(predicate)
-                  ) END),0) AS total FROM (\(OrderedLeaves.windows))
+                  ) END),0) AS leaf_count FROM (\(OrderedLeaves.windows)))
                 """
             } else {
                 statistics = "SELECT count(*) AS total"+packed
@@ -168,7 +171,8 @@ public struct WindowCoverage {
         """
     }
 
-    private static func rotated(_ facts:String,seed:UInt32,lanes:[String],limit:String,args:inout [String]) -> String {
+    // At most one physical batch can be retained on this path.
+    private static func singleBatch(_ facts:String,seed:UInt32,lanes:[String],limit:String,args:inout [String]) -> String {
         var arrays = [String]()
         for lane in lanes {
             args.append(lane)
@@ -195,6 +199,110 @@ public struct WindowCoverage {
         ) CROSS JOIN \(indices(30,"turn")) CROSS JOIN \(indices(lanes.count,"lane"))
         WHERE id IS NOT NULL LIMIT \(limit)
         """
+    }
+
+    private static func rotated(predicate:String,flag:Bool,summarized:Bool,seed:UInt32,lanes:[String],
+                                limit:String,args:inout [String]) -> String {
+        let index = flag ? 8 : 7
+        var counts = [String]()
+        let safe = summarized && lanes.allSatisfy { covers($0) }
+        for lane in lanes {
+            args.append(lane)
+            counts.append("count(*) FILTER(WHERE json_extract(items,'$[0]['||pos||'][1]')=?\(args.count))")
+        }
+        let variables = lanes.indices.map { index in "?\(args.count-lanes.count+index+1)" }
+        let full = variables.map { "coalesce(json_extract(items,'$[\(index)].\"'||"+$0+"||'\"'),0)" }
+        let dense = safe ? "json_type(items,'$[\(index)]')='object' AND json_extract(items,'$[3]')=1 AND json_extract(items,'$[1]')<=CAST(?2 AS INTEGER) AND json_extract(items,'$[2]')>=CAST(?1 AS INTEGER)" : "0"
+        // Accumulate ranks over compact fence counts, never over the skipped
+        // members. An unordered physical slot may follow any prior split.
+        let statistics = """
+        SELECT a,b,CASE WHEN \(dense)
+            THEN jsonb_array(json_extract(items,'$[\(flag ? 6 : 4)]'),\(full.joined(separator:",")))
+            ELSE (SELECT jsonb_array(count(*),\(counts.joined(separator:","))) FROM \(OrderedLeaves.windowPositions) WHERE \(predicate))
+          END AS leaf_counts FROM (\(OrderedLeaves.windows)) LIMIT -1 OFFSET 0
+        """
+        // A compact directory holds only fences and their counts. Slot order
+        // is usually monotone after import. Check it before using it because
+        // splits reuse vacant slots anywhere in the collection.
+        let width = 32
+        let block = indices(width,"j")
+        let chunks = indices(width,"chunk")
+        let packed = """
+        SELECT jsonb_group_array(jsonb_array(a,b,jsonb(leaf_counts))) AS raw,count(*) AS length,
+            \((0...variables.count).map { "coalesce(sum(json_extract(leaf_counts,'$[\($0)]')),0) AS n\($0)" }.joined(separator:","))
+        FROM (\(statistics))
+        """
+        let ordered = """
+        SELECT CASE WHEN length>\(width*width) OR EXISTS(
+          SELECT 1 FROM \(chunks) WHERE chunk*\(width)<length AND EXISTS (
+            SELECT 1 FROM (SELECT j+chunk*\(width) AS i FROM \(block)) WHERE i+1<length AND
+              (json_extract(raw,'$['||i||'][0]'),json_extract(raw,'$['||i||'][1]'))>
+              (json_extract(raw,'$['||(i+1)||'][0]'),json_extract(raw,'$['||(i+1)||'][1]'))
+          )
+        ) THEN (SELECT jsonb_group_array(jsonb(value) ORDER BY value->>0,value->>1) FROM json_each(raw))
+          ELSE raw END AS directory,* FROM (\(packed)) LIMIT -1 OFFSET 0
+        """
+        let queues = variables.enumerated().map { index, variable in
+            let n = "n\(index+1)"
+            let start = "(\(seed)%\(n))"
+            let measure = "json_extract(directory,'$['||(chunk*\(width)+j)||'][2][\(index+1)]')"
+            let sizes = """
+            SELECT jsonb_group_array((SELECT sum(\(measure)) FROM \(block))) FROM \(chunks)
+            WHERE chunk*\(width)<length
+            """
+            let bucket = """
+            SELECT chunk,\(start)-(SELECT coalesce(sum(json_extract(sizes,'$['||j||']')),0) FROM \(block) WHERE j<chunk) AS residual
+            FROM (SELECT (\(sizes)) AS sizes LIMIT -1 OFFSET 0) CROSS JOIN \(chunks)
+            WHERE chunk*\(width)<length AND residual>=0 ORDER BY chunk DESC LIMIT 1
+            """
+            let seek = """
+            SELECT chunk*\(width)+k AS i,residual-(SELECT coalesce(sum(\(measure)),0) FROM \(block) WHERE j<k) AS skip
+            FROM (\(bucket)) CROSS JOIN \(indices(width,"k"))
+            WHERE chunk*\(width)+k<length AND skip>=0 ORDER BY k DESC LIMIT 1
+            """
+            // For larger directories SQLite ranks the compact summaries
+            // directly. Neither strategy retains the skipped member IDs.
+            let large = """
+            SELECT i,\(start)-base AS skip FROM (
+              SELECT key AS i,coalesce(sum(json_extract(value,'$[2][\(index+1)]')) OVER (
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS base
+              FROM json_each(directory)
+            ) WHERE base<=\(start) ORDER BY i DESC LIMIT 1
+            """
+            func slice(_ target:String?) -> String {
+                let lower = target == nil ? "" : "WHERE (a,b)>=(json_extract(directory,'$['||i||'][0]'),json_extract(directory,'$['||i||'][1]'))"
+                let source = """
+                SELECT json_extract(items,'$[0]['||pos||'][0]') AS id FROM (
+                  SELECT jsonb(items) AS items FROM window_leaves \(lower) ORDER BY a,b LIMIT -1 OFFSET 0
+                ) CROSS JOIN \(OrderedLeaves.windowPositions)
+                WHERE json_extract(items,'$[0]['||pos||'][1]')=\(variable) AND \(predicate)
+                """
+                guard let target else { return "(SELECT jsonb_group_array(id) FROM ("+source+" LIMIT "+limit+"))" }
+                // The residual lies in a single fence of at most 60 members.
+                return """
+                (SELECT jsonb_group_array(json_extract(ids,'$['||(skip+j)||']'))
+                 FROM (SELECT skip,(SELECT jsonb_group_array(id) FROM (\(source) LIMIT 60+\(limit))) AS ids
+                       FROM (\(target)) LIMIT -1 OFFSET 0)
+                 CROSS JOIN \(block) WHERE j<\(limit) AND skip+j<json_array_length(ids))
+                """
+            }
+            return """
+            CASE WHEN \(n)=0 THEN jsonb('[]') ELSE (
+              SELECT jsonb_group_array(json_extract(CASE WHEN step%2=0 THEN original ELSE rotated END,'$['||(step/2)||']'))
+              FROM (SELECT \(slice(nil)) AS original,CASE WHEN length<=\(width*width) THEN \(slice(seek)) ELSE \(slice(large)) END AS rotated LIMIT -1 OFFSET 0)
+              CROSS JOIN \(indices(60,"step"))
+              WHERE step<2*min(\(n),\(limit)) AND CASE WHEN step%2=0 THEN step/2<=(step/2+\(n)-\(start))%\(n)
+                ELSE step/2+\(start)<\(n) AND \(start)>0 END
+            ) END
+            """
+        }
+        return """
+        SELECT json_extract(queues,'$['||lane||']['||turn||']') AS id,total FROM (
+          SELECT n0 AS total,jsonb_array(\(queues.joined(separator:","))) AS queues FROM (\(ordered)) LIMIT -1 OFFSET 0
+        ) CROSS JOIN \(indices(30,"turn")) CROSS JOIN \(indices(lanes.count,"lane"))
+        WHERE id IS NOT NULL LIMIT \(limit)
+        """
+
     }
 }
 
@@ -252,6 +360,45 @@ extension WindowCoverage {
         CROSS JOIN \(OrderedLeaves.windowPositions)
         WHERE pos<json_array_length(entries) AND (ordering,id)>(?1,?2)
         LIMIT \(limit)
+        """
+    }
+}
+
+extension WindowCoverage {
+    /// Project only active documents. A continuation is the upper fence and
+    /// the last position consumed in that fence, valid for one revision.
+    public static func datedProjection(limit: Int) -> String {
+        precondition((1...30).contains(limit))
+        // A cursor advances past expired members as well as the active page.
+        // Count only fence lengths between the two positions. This also
+        // catches a truncated tail instead of trusting the advertised size.
+        return """
+        SELECT CASE WHEN hits=\(limit) THEN (
+            SELECT coalesce(sum(json_array_length(items,'$[0]')),0)
+            FROM window_leaves WHERE (a,b)>=(?1,?2) AND (a,b)<(page.a,page.b)
+          )+pos+1 ELSE (
+            SELECT coalesce(sum(json_array_length(items,'$[0]')),0)
+            FROM window_leaves WHERE (a,b)>=(?1,?2)
+          ) END-CAST(?3 AS INTEGER)-1 AS scanned,a,b,pos,json_entries
+        FROM (
+          SELECT count(*) AS hits,
+            json_extract(json_group_array(a),'$[#-1]') AS a,
+            json_extract(json_group_array(b),'$[#-1]') AS b,
+            json_extract(json_group_array(pos),'$[#-1]') AS pos,
+            json_group_array(json_array(k,firstDay,lastDay,json_extract(documents,?5),
+              json_extract(documents,?6),json_extract(documents,?7),json_extract(documents,?8),
+              json_extract(documents,?9))) AS json_entries
+          FROM (
+            SELECT a,b,pos,json_extract(items,'$[0]['||pos||'][0]') AS k,
+              json_extract(items,'$[0]['||pos||'][5]') AS firstDay,
+              json_extract(items,'$[0]['||pos||'][6]') AS lastDay
+            FROM (SELECT a,b,items FROM window_leaves WHERE (a,b)>=(?1,?2) ORDER BY a,b LIMIT -1 OFFSET 0)
+            CROSS JOIN \(OrderedLeaves.windowPositions)
+            WHERE pos<json_array_length(items,'$[0]') AND (a,b,pos)>(?1,?2,CAST(?3 AS INTEGER))
+              AND lastDay>=CAST(?4 AS INTEGER)
+            LIMIT \(limit) OFFSET 0
+          ) LEFT JOIN document_groups ON id=k
+        ) page
         """
     }
 }

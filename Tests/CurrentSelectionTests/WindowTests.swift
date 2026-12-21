@@ -283,3 +283,68 @@ import Foundation
     try store.database.perform("INSERT INTO collection_head VALUES(1,'old',70,'receipt')")
     #expect(throws: RelationStore.Failure.self) { _ = try store.head() }
 }
+
+@Test func coveredPhotoAndRotationSkipUnselectedRanks() throws {
+    let store = try SelectionStore(path:":memory:")
+    try store.install()
+    var members = [SelectionMember]()
+    for n in 1000..<2050 {
+        let category = n % 2 == 0 ? "g" : "h"
+        let photo = n % 3 != 0
+        members.append(SelectionMember(id:String(n),order:String(n),group:category,flag:photo,latitude:nil,longitude:nil,intervals:[1...5],terms:[]))
+    }
+    try store.save(members,deleting:[])
+    for seed:UInt32? in [nil,0,7,349,700] {
+        let window = WindowCoverage(days:2..<4,group:nil,flag:true,bounds:nil,center:nil,radius:nil,
+                                    lanes:["g","h"],longestPeriod:4,seed:seed,multiple:true)
+        let result = try store.database.rows(window.statement,window.arguments.map(RelationStore.Value.text),limit:30)
+        #expect(result.count == 30)
+        #expect(result.first?.last == .integer(700))
+        let reference = SelectionWindow(days:2..<4,terms:[],bounds:nil,center:nil,radius:nil,reference:true)
+        let plan = seed.map { reference.rotatedPage(seed:$0,lanes:["g","h"],limit:30) } ?? (reference.page(limit:30,offset:0),reference.arguments)
+        let sql = plan.0.replacingOccurrences(of:"FROM members m WHERE ",with:"FROM members m WHERE m.flag=1 AND ")
+        let expected = try store.database.rows(sql,plan.1.map(RelationStore.Value.text),limit:30)
+        #expect(result == expected)
+        let dense = !window.statement.contains("jsonb_group_array(id) FILTER") && window.statement.contains("leaf_count")
+        #expect(dense)
+    }
+}
+
+@Test func projectedWindowsKeepOrderAndReportMissingDocuments() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let members = (100..<193).map { n in
+        SelectionMember(id:String(n),order:String(n),group:"g",flag:true,latitude:nil,longitude:nil,intervals:[1...n],terms:[])
+    }
+    try store.save(members,deleting:[])
+    let database = store.database
+    try database.perform("INSERT INTO document_groups SELECT id,json_object('record',json_object('id',id)) FROM members WHERE id<>'134'")
+    let keys = ["191","100","144","134"] + Array(repeating:"",count:26)
+    let projected = try database.rows(SelectionRelations.orderedDocuments,
+        (["$.record","$.record","$.record"]+keys).map(RelationStore.Value.text),limit:30)
+    #expect(projected.map { $0[0] } == [.text("191"),.text("100"),.text("144")])
+    var cursor: [RelationStore.Value] = [.text(""),.text(""),.text("-1")]
+    var scanned: Int64 = 0
+    var pages = [String]()
+    while scanned < 93 {
+        let input = cursor + [RelationStore.Value.text("130")] + Array(repeating:.text("$.record.id"),count:5)
+        let result = try database.rows(WindowCoverage.datedProjection(limit:30),input,limit:1)
+        guard let row = result.first, case .integer(let count) = row[0], count > 0,
+              case .integer(let pos) = row[3], case .text(let entries) = row[4] else {
+            Issue.record("Missing dated projection")
+            return
+        }
+        scanned += count
+        cursor = [row[1],row[2],.text(String(pos))]
+        pages.append(entries)
+    }
+    #expect(scanned == 93)
+    #expect(pages.count == 3)
+
+    #expect(pages.first?.contains("[\"134\",1,134,null") == true)
+    #expect(pages.last?.contains("[\"192\",1,192,") == true)
+    let expired = ["","","-1","193"] + Array(repeating:"$.record.id",count:5)
+    let empty = try database.rows(WindowCoverage.datedProjection(limit:30),expired.map(RelationStore.Value.text),limit:1)
+    #expect(empty.first?[0] == .integer(93))
+    #expect(empty.first?[4] == .text("[]"))
+}
