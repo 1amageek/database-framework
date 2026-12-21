@@ -15,7 +15,8 @@ public struct DatabasePreparedSchemaGeneration: Sendable {
         securityConfiguration: SecurityConfiguration,
         indexPhysicalLayouts: [String: IndexPhysicalLayout],
         sqlCatalogDigest: ByteString,
-        sqlIndexIdentities: [DatabaseIndexStorageIdentity] = []
+        sqlIndexIdentities: [DatabaseIndexStorageIdentity] = [],
+        migrationLayouts: [ScalarLayout]? = nil
     ) throws {
         guard sqlCatalogDigest.count == SHA256Accumulator.digestByteCount else {
             throw DatabaseSchemaPublicationError.corruptedState("SQL catalog digest has an invalid length")
@@ -62,9 +63,9 @@ public struct DatabasePreparedSchemaGeneration: Sendable {
             }
             // Runtime identity changes may be republished on open. Storage
             // authority changes require migration before any data access.
-            let authorities = runtimeConfiguration.entityRuntimes.scalarLayouts
+            let authorities = migrationLayouts ?? runtimeConfiguration.entityRuntimes.scalarLayouts
             if !authorities.isEmpty {
-                try writer.writeString("scalar-row-authorities-v1")
+                try writer.writeString("scalar-row-authorities-v2")
                 try writer.writeCount(authorities.count)
                 for layout in authorities {
                     try writer.writeString(layout.name)

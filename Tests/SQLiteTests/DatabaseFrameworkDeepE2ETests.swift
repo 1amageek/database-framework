@@ -524,6 +524,16 @@ struct DatabaseFrameworkDeepE2ETests {
         }
         try await context.save()
 
+        let indexed = context.fetch(DeepE2EIndexedTicket.self)
+            .where(DeepE2EIndexedTicket.fields.priority >= 5)
+            .orderBy(DeepE2EIndexedTicket.fields.priority, .descending)
+        let matches = try await indexed.execute()
+        #expect(matches.map(\.priority) == [6, 5])
+        #expect(try await indexed.count() == 2)
+        let subset = try await indexed.page(size: 1, includeTotalCount: true)
+        #expect(subset.totalCount == 2)
+        #expect(subset.items.map(\.priority) == [6])
+
         let cursor = try context.cursor(DeepE2EIndexedTicket.self)
             .orderBy(DeepE2EIndexedTicket.fields.priority)
             .limit(5)

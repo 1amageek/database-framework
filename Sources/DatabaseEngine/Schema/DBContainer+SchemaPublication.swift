@@ -431,7 +431,8 @@ extension DBContainer {
             securityConfiguration: securityConfiguration,
             indexPhysicalLayouts: layouts,
             sqlCatalogDigest: acquireActiveSchemaLease().sqlCatalog.digest,
-            sqlIndexIdentities: SQLIndexRuntime.identities(catalog: catalog)
+            sqlIndexIdentities: SQLIndexRuntime.identities(catalog: catalog),
+            migrationLayouts: try migrationLayouts(for:schema)
         )
     }
 
@@ -1362,4 +1363,18 @@ extension DBContainer {
 struct SchemaPublicationTransactionOutcome: Sendable {
     let publication: DatabaseSchemaPublicationResult
     let shouldPublishGeneration: Bool
+}
+
+extension DBContainer {
+    func migrationLayouts(for schema: Schema) throws -> [ScalarLayout] {
+        let admitsRows = engine.admitsSQLRows && schema.polymorphicGroups.isEmpty &&
+            schema.entities.allSatisfy { $0.relationships.isEmpty && $0.indexes.isEmpty }
+        return try schema.entities.compactMap { entity -> ScalarLayout? in
+            let registration = runtimeConfiguration.entityRuntimes.registration(named:entity.name)
+            if registration?.entity == entity { return registration?.rowLayout }
+            guard admitsRows else { return nil }
+            do { return try ScalarLayout(entity) }
+            catch RelationPlan.Failure.unsupported { return nil }
+        }.sorted { $0.name < $1.name }
+    }
 }

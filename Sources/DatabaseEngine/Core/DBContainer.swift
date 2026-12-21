@@ -302,7 +302,7 @@ public final class DBContainer: Sendable {
     private static func open(
         for declaredSchema: Schema,
         configuration: DBConfiguration,
-        runtimeConfiguration declaredRuntimeConfiguration: DatabaseRuntimeConfiguration,
+        runtimeConfiguration requestedRuntime: DatabaseRuntimeConfiguration,
         security: SecurityConfiguration,
         persistSchemaCatalog: Bool,
         initializeIndexes: Bool,
@@ -315,6 +315,7 @@ public final class DBContainer: Sendable {
         let storageEngine = try configuration.claimStorageEngine()
         #endif
         do {
+            let declaredRuntimeConfiguration = try requestedRuntime.bindingRowStorage(storageEngine,schema:declaredSchema)
             try declaredRuntimeConfiguration.validate(schema: declaredSchema)
             let declaredIndexPhysicalLayouts = try IndexRuntimeConfigurationValidator.validate(
                 schema: declaredSchema,
@@ -502,7 +503,8 @@ public final class DBContainer: Sendable {
                 metadataSubspace: schemaMetadataSubspace,
                 clock: configuration.monotonicClock
             )
-            let physicalRuntime = try await runtimeFactory(restored.schema)
+            let requested = try await runtimeFactory(restored.schema)
+            let physicalRuntime = requested
             try physicalRuntime.validate(schema: restored.schema)
             let validatedIndexPhysicalLayouts = try IndexRuntimeConfigurationValidator.validate(
                 schema: restored.schema,
@@ -516,17 +518,25 @@ public final class DBContainer: Sendable {
                 sqlCatalog = try SQLCatalogSnapshot(catalog: SQLCatalogSnapshot.derivedCatalog(physicalSchema: restored.schema),
                     physicalSchema: restored.schema, runtimeConfiguration: physicalRuntime)
             }
-            let runtimeConfiguration = try physicalRuntime.rebindingSQLAuthorization(to: sqlCatalog)
             let indexPhysicalLayouts = try Self.sqlIndexPhysicalLayouts(
                 sqlCatalog.catalog, including: validatedIndexPhysicalLayouts)
-            let preparedGeneration = try DatabasePreparedSchemaGeneration(
-                schemaFingerprint: restored.fingerprint,
-                runtimeConfiguration: runtimeConfiguration,
-                securityConfiguration: security,
-                indexPhysicalLayouts: indexPhysicalLayouts,
-                sqlCatalogDigest: sqlCatalog.digest,
-                sqlIndexIdentities: SQLIndexRuntime.identities(catalog: sqlCatalog.catalog)
-            )
+            func prepare(_ runtime: DatabaseRuntimeConfiguration) throws -> DatabasePreparedSchemaGeneration {
+                try DatabasePreparedSchemaGeneration(
+                    schemaFingerprint: restored.fingerprint, runtimeConfiguration: runtime,
+                    securityConfiguration: security, indexPhysicalLayouts: indexPhysicalLayouts,
+                    sqlCatalogDigest: sqlCatalog.digest,
+                    sqlIndexIdentities: SQLIndexRuntime.identities(catalog: sqlCatalog.catalog))
+            }
+            var resolved = try physicalRuntime.rebindingSQLAuthorization(to: sqlCatalog)
+            var storageGeneration = try prepare(resolved)
+            if let persisted = restored.indexPhysicalFingerprint,
+               persisted != storageGeneration.indexPhysicalFingerprint {
+                let candidate = try requested.bindingRowStorage(storageEngine, schema: restored.schema, restoring: true)
+                resolved = try candidate.rebindingSQLAuthorization(to: sqlCatalog)
+                storageGeneration = try prepare(resolved)
+            }
+            let runtimeConfiguration = resolved
+            let preparedGeneration = storageGeneration
             if let persisted = restored.indexPhysicalFingerprint {
                 guard persisted == preparedGeneration.indexPhysicalFingerprint
                 else {
@@ -2997,7 +3007,8 @@ extension DBContainer {
                 securityConfiguration: self.securityConfiguration,
                 indexPhysicalLayouts: candidate.indexPhysicalLayouts,
                 sqlCatalogDigest: catalogState.digest,
-                sqlIndexIdentities: SQLIndexRuntime.identities(catalog: catalogState.catalog))
+                sqlIndexIdentities: SQLIndexRuntime.identities(catalog: catalogState.catalog),
+                migrationLayouts: try self.migrationLayouts(for: candidateSchema))
             if state.sqlCatalog != nil, state.fingerprint == fingerprint,
                 state.executionRuntimeFingerprint == prepared.executionRuntimeFingerprint,
                 state.sqlCatalog?.digest == catalogState.digest {
@@ -3418,7 +3429,8 @@ extension DBContainer {
                     $0.indexes.map { $0.name }
                 }
         ).subtracting(targetIndexNames).sorted()
-        let requiresStoreAccess = stage.willMigrate != nil
+        let hasRowChanges = try !migrationLayouts(for: sourceSchema).isEmpty
+        let requiresStoreAccess = hasRowChanges || stage.willMigrate != nil
             || stage.didMigrate != nil
             || !indexTransition.builds.isEmpty
             || !indexTransition.retirements.isEmpty
@@ -3443,6 +3455,9 @@ extension DBContainer {
                 preparedTargetGeneration.indexPhysicalLayouts
         )
 
+        if stage.isLightweight {
+            try await context.copyChangedRows()
+        }
         if let willMigrate = stage.willMigrate {
             try await willMigrate(context)
         }

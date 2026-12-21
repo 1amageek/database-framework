@@ -1759,6 +1759,26 @@ struct DatabaseFrameworkE2ETests {
         }
         try await context.save()
 
+        for number in 1000..<2000 {
+            try context.insert(order(id: "late-\(number)", tenantID: "tenant-c",
+                                     status: number >= 1997 ? "open" : "closed", total: Double(number / 2) + 0.25))
+        }
+        try await context.save()
+        let partition = context.fetch(DatabaseFrameworkE2EOrder.self)
+            .partition(DatabaseFrameworkE2EOrder.fields.tenantID, equals: "tenant-c")
+        let late = partition.where(DatabaseFrameworkE2EOrder.fields.status == "open")
+            .orderBy(DatabaseFrameworkE2EOrder.fields.total, .descending)
+        let page = try await late.page(size: 1, includeTotalCount: true)
+        #expect(page.totalCount == 3)
+        #expect(page.items.map(\.id) == ["late-1998"])
+        let continuationPosition = try #require(page.nextCursor)
+        let continued = try await late.page(size: 1, after: continuationPosition)
+        let skipped = try await late.offset(1).limit(1).execute()
+        #expect(skipped.map(\.id) == ["late-1999"])
+        #expect(continued.items.map(\.id) == skipped.map(\.id))
+        #expect(try await partition.count() == 1000)
+        #expect(try await late.count() == 3)
+
         let topOpenOrders = try await context.fetch(DatabaseFrameworkE2EOrder.self)
             .partition(DatabaseFrameworkE2EOrder.fields.tenantID, equals: tenantA)
             .where(DatabaseFrameworkE2EOrder.fields.status == "open")

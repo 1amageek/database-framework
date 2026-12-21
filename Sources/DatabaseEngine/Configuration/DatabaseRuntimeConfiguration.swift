@@ -136,6 +136,26 @@ public struct DatabaseRuntimeConfiguration: Sendable {
         self.persistableMutationMaintainers = persistableMutationMaintainers
     }
 
+    func bindingRowStorage(_ engine: any StorageEngine, schema: Schema, restoring: Bool = false) throws -> Self {
+        // Cross-entity maintainers require one compatible storage contract.
+        // Never switch just one end of a relationship or mixed catalog.
+        guard engine.admitsSQLRows, schema.polymorphicGroups.isEmpty,
+              schema.entities.allSatisfy({ $0.relationships.isEmpty && $0.indexes.isEmpty }),
+              restoring || schema.entities.allSatisfy({ entityRuntimes.registration(named:$0.name)?.compiledModelContract != nil })
+        else { return self }
+        try validate(schema: schema)
+        let registrations = try schema.entities.map { entity -> EntityRuntimeRegistration in
+            guard let current = entityRuntimes.registration(named: entity.name) else {
+                throw RelationPlan.Failure.invalid
+            }
+            guard current.rowLayout == nil,
+                  !current.usesKeyedStorage else { return current }
+            do { return try current.storingRows() }
+            catch RelationPlan.Failure.unsupported { return current }
+        }
+        return try Self(source:self, registrations:registrations, addedPolicies:[], indexNames:schema.allIndexNames)
+    }
+
     /// Retains the installed capabilities while changing dynamic entity contracts.
     package func replacingPhysicalSchema(_ schema: Schema) throws -> Self {
         var registrations: [EntityRuntimeRegistration] = []

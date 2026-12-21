@@ -115,3 +115,16 @@ package struct DatabaseRetainedStoredModel: ~Copyable, Sendable {
         )
     }
 }
+
+extension DatabaseRetainedStoredModel {
+    static func admit(_ model: PersistedModel, runtime: EntityRuntimeRegistration,
+                      workMeter: DatabaseWorkMeter) throws -> Self {
+        let reservation = try workMeter.reserveIntermediate(bytes: 0, at: .storageRow)
+        let admitted = try CanonicalStoredModelAdmission.admit(model, runtime: runtime,
+            reservation: reservation, workMeter: workMeter, stage: .storageRow)
+        return Self(model: admitted.model,
+            retainedModelFootprint: DatabaseIntermediateFootprint(rows: 1, bytes: admitted.retainedByteCount),
+            queryRowFootprint: try CanonicalRelationalFootprintMeter.footprint(of: admitted.model, workMeter:workMeter),
+            reservation:reservation)
+    }
+}

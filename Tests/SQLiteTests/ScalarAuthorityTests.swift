@@ -23,6 +23,14 @@ private struct Warehouse {
     var capacity: Int64
 }
 
+@Persistable
+private struct TaggedStock {
+    #Directory<TaggedStock>("tagged")
+    var id: String
+    var units: Int64
+    var tags: [String]
+}
+
 @Suite(.timeLimit(.minutes(1)))
 struct ScalarAuthorityTests {
     @Test func incompatibleStorageRequiresMigration() async throws {
@@ -39,7 +47,7 @@ struct ScalarAuthorityTests {
             let model = try DatabaseFrameworkRuntime.entity(Warehouse.self)
             let runtime = try DatabaseFrameworkRuntime.configuration(
                 executionIdentity: .init(identifier: "same", revision: 1),
-                entityRuntimes: [rows ? try model.storingRows() : model])
+                entityRuntimes: [rows ? try model.storingRows() : model.storingKeys()])
             return try await DBContainer.open(for: schema, configuration: .file(database.path),
                 runtimeConfiguration: runtime, security: .testingDisabled)
         }
@@ -59,8 +67,98 @@ struct ScalarAuthorityTests {
             try await tx.fetch(Warehouse.self, identifiedBy: "kept", consistency: .snapshot)
         }
         #expect(saved?.capacity == 42)
+        if !initial {
+            let query = restored.testBaseContext().fetch(Warehouse.self)
+                .where(Warehouse.fields.capacity == 42)
+            do {
+                _ = try await query.page(size: 1, includeTotalCount: true)
+                Issue.record("A keyed authority admitted a full candidate scan")
+            } catch QueryPageError.unsupportedSelection {}
+            let all = restored.testBaseContext().fetch(Warehouse.self)
+            await #expect(throws: QueryPageError.unsupportedSelection) { try await query.execute() }
+            await #expect(throws: QueryPageError.unsupportedSelection) { try await query.limit(1).execute() }
+            await #expect(throws: QueryPageError.unsupportedSelection) { try await query.count() }
+            await #expect(throws: QueryPageError.unsupportedSelection) { try await all.count() }
+            let prefix = try await all.limit(1).execute()
+            #expect(prefix.map(\.id) == ["kept"])
+        }
     }
 
+    @Test func automaticKeyedQueriesShareOneSelection() async throws {
+        let database = try SQLiteTestDatabase(prefix: "tagged")
+        defer { database.remove() }
+        let schema = try Schema(entities: [TaggedStock.schemaEntity])
+        let runtime = try DatabaseFrameworkRuntime.configuration(
+            executionIdentity: .init(identifier: "tagged", revision: 1),
+            entityRuntimes: [DatabaseFrameworkRuntime.entity(TaggedStock.self)])
+        let container = try await DBContainer.open(for: schema, configuration: .file(database.path),
+            runtimeConfiguration: runtime, security: .testingDisabled)
+        defer { await container.shutdown() }
+        let context = container.testBaseContext()
+        try await context.withTransaction { tx in
+            for n in 0..<1000 {
+                try await tx.save(TaggedStock(id: String(n), units: Int64(n), tags: ["late", "late"]),
+                                  precondition: .notExists)
+            }
+        }
+        let all = context.fetch(TaggedStock.self)
+        // A Swift filter would return two rows. Unsupported SQL must fail before enumeration.
+        let disjunction = all.where((TaggedStock.fields.units == 998) || (TaggedStock.fields.units == 999))
+        await #expect(throws: QueryPageError.unsupportedSelection) { try await disjunction.execute() }
+        await #expect(throws: QueryPageError.unsupportedSelection) { try await disjunction.count() }
+        await #expect(throws: QueryPageError.unsupportedSelection) { try await disjunction.page(size: 1) }
+        let selected = all.where(TaggedStock.fields.units >= 998).orderBy(TaggedStock.fields.units, .descending)
+        let result = try await selected.execute()
+        #expect(result.map(\.id) == ["999", "998"])
+        #expect(result.first?.tags == ["late", "late"])
+        #expect(try await selected.count() == 2)
+        #expect(try await all.count() == 1000)
+        let page = try await selected.page(size: 1, includeTotalCount: true)
+        #expect(page.items.map(\.id) == ["999"])
+        #expect(page.totalCount == 2)
+        let continuationPosition = try #require(page.nextCursor)
+        let next = try await selected.page(size: 1, after: continuationPosition)
+        #expect(next.items.map(\.id) == ["998"])
+        #expect(try await selected.offset(1).limit(1).execute().map(\.id) == ["998"])
+        try context.delete(result[0])
+        try await context.save()
+        #expect(try await selected.count() == 1)
+    }
+
+    @Test func ordinarySQLPageIsBounded() async throws {
+        let db = try SQLiteTestDatabase(prefix: "normal-page")
+        defer { db.remove() }
+        let schema = try Schema(entities:[InventoryItem.schemaEntity])
+        let runtime = try DatabaseFrameworkRuntime.configuration(
+            executionIdentity: .init(identifier:"stock",revision:1),
+            entityRuntimes:[DatabaseFrameworkRuntime.entity(InventoryItem.self)])
+        let container = try await DBContainer.open(for:schema, configuration:.file(db.path),
+            runtimeConfiguration:runtime,security:.testingDisabled)
+        defer { await container.shutdown() }
+        let context = container.testBaseContext()
+        try await context.withTransaction { tx in
+            for n in 1000..<1500 {
+                try await tx.save(InventoryItem(id:String(n),title:"Product",available:Int32(n/2),enabled:n>=1400),
+                                  precondition:.notExists)
+            }
+        }
+        let selection = try InventoryItem.select(#field(\InventoryItem.title))
+            .where(#field(\InventoryItem.enabled) == true)
+        do {
+            _ = try await context.query(selection).page(size:2,includeTotalCount:true,budget:.init(maximumWorkUnits:1))
+            Issue.record("Missing SQL work admission")
+        } catch DatabaseWorkLimitError.maximumWorkUnits(let stage,_,_,_) {
+            #expect(stage == .aggregateInput)
+        }
+        let request = context.fetch(InventoryItem.self).where(InventoryItem.fields.enabled == true)
+            .orderBy(InventoryItem.fields.available,.descending)
+        let first = try await request.page(size:3,includeTotalCount:true)
+        #expect(first.totalCount == 100)
+        #expect(first.items.map(\.id) == ["1498","1499","1496"])
+        let continuationPosition = try #require(first.nextCursor)
+        let next = try await request.page(size:3,after:continuationPosition)
+        #expect(next.items.map(\.id) == ["1497","1494","1495"])
+    }
     enum Stop: Error { case rollback }
     @Test func saveSearchRollbackAndReopen() async throws {
         let database = try SQLiteTestDatabase(prefix: "scalar-authority")

@@ -26,6 +26,7 @@ final class DatabaseStorageLifecycle: Sendable {
     }
 
     private let storageEngine: any StorageEngine
+    var supportsSQLRows: Bool { storageEngine is any SQLRowStorageEngine }
     private let state = Mutex(State())
 
     init(storageEngine: any StorageEngine) {

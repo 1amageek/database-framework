@@ -613,7 +613,8 @@ public final class DatabaseContext: Sendable {
     /// - `.cached`: Use cached read version if available (no time limit)
     /// - `.stale(N)`: Use cache only if younger than N seconds
     internal func fetch<T: Persistable>(_ query: Query<T>) async throws -> [T] {
-        if try readPolicy().entityRuntime(named: T.persistableType)?.rowLayout != nil {
+        let runtime = try readPolicy().entityRuntime(named: T.persistableType)
+        if runtime?.rowLayout != nil || container.engine.admitsSQLRows {
             let source = QueryExecutor(context: self, query: query)
             let result = try await source.readPage(size: query.fetchLimit ?? 4095, after: nil,
                 includeTotalCount: false, continuing: query.fetchLimit == nil, columns: []) {
@@ -956,7 +957,7 @@ public final class DatabaseContext: Sendable {
     /// - `.cached`: Use cached read version if available (no time limit)
     /// - `.stale(N)`: Use cache only if younger than N seconds
     internal func fetchCount<T: Persistable>(_ query: Query<T>) async throws -> Int {
-        if try readPolicy().entityRuntime(named: T.persistableType)?.rowLayout != nil {
+        if try container.engine.admitsSQLRows || readPolicy().entityRuntime(named: T.persistableType)?.rowLayout != nil {
             guard query.fetchLimit == nil else { throw QueryPageError.conflictingWindow }
             let source = QueryExecutor(context: self, query: query)
             let page = try await source.readPage(size: 1, after: nil, includeTotalCount: true,

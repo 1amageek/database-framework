@@ -891,7 +891,7 @@ package final class DatabaseDataStore: DataStore, Sendable {
 
     func consumePageCandidates<T: Persistable>(
         for query: Query<T>, transaction: any TransactionAccess,
-        startingAfter: ByteString?, workMeter: DatabaseWorkMeter,
+        startingAfter: ByteString?, limit: Int, workMeter: DatabaseWorkMeter,
         visit: (ByteString, ByteString, Bool) async throws -> Bool
     ) async throws {
         let items = itemSubspace.subspace(T.persistableType)
@@ -922,7 +922,7 @@ package final class DatabaseDataStore: DataStore, Sendable {
         }
         let (begin, end) = items.range()
         try await storage.consumeRetainedScanWhile(begin: begin, end: end, startingAfter: startingAfter,
-            snapshot: true, workMeter: workMeter, stage: .storageRow) { key, data in
+            snapshot: true, limit: limit, workMeter: workMeter, stage: .storageRow) { key, data in
             try await visit(key, data, true)
         }
     }
@@ -2037,7 +2037,7 @@ package final class DatabaseDataStore: DataStore, Sendable {
         snapshot: Bool = false
     ) async throws -> T? {
         if let layout = try runtime(for: T.persistableType).rowLayout {
-            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            let rows = try await ScalarRows(layout, items: itemSubspace, transaction: transaction)
             guard let model = try await rows.existing(identifier) else { return nil }
             try readPolicy.authorizeGet(model)
             return try model.decode(as: T.self)
@@ -2532,7 +2532,7 @@ package final class DatabaseDataStore: DataStore, Sendable {
 
         let previous: PersistedModel?
         if let layout = runtime.rowLayout {
-            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            let rows = try await ScalarRows(layout, items: itemSubspace, transaction: transaction)
             previous = try await rows.existing(idTuple, creating: true)
         } else if let oldData = try await storage.read(for: key) {
             previous = try DataAccess.deserializePersistedModel(oldData, expectedEntity: persistableType)
@@ -2615,9 +2615,12 @@ package final class DatabaseDataStore: DataStore, Sendable {
         workMeter: DatabaseWorkMeter? = nil
     ) async throws {
         if let layout = prepared.runtime.rowLayout {
-            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            let rows = try await ScalarRows(layout, items: itemSubspace, transaction: transaction)
             try await rows.write(prepared.result.canonicalModel, replacing: prepared.result.previousCanonicalModel != nil)
         } else {
+            try await ScalarRows.maintainSelection(for: prepared.runtime, engine: container.engine,
+                items: itemSubspace, transaction: transaction, identifier: prepared.result.identifier,
+                model: prepared.result.canonicalModel)
             try await prepared.storage.write(prepared.result.encodedValue, for: prepared.key)
         }
         try await indexMaintenanceService.updateIndexesUntyped(
@@ -2829,7 +2832,7 @@ package final class DatabaseDataStore: DataStore, Sendable {
         )
         let previous: PersistedModel?
         if let layout = runtime.rowLayout {
-            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            let rows = try await ScalarRows(layout, items: itemSubspace, transaction: transaction)
             previous = try await rows.existing(idTuple)
         } else if let bytes = try await storage.read(for: key) {
             previous = try DataAccess.deserializePersistedModel(bytes, expectedEntity: persistableType)
@@ -2896,9 +2899,11 @@ package final class DatabaseDataStore: DataStore, Sendable {
             catalog: readPolicy.sqlCatalog.catalog, physicalSchema: readPolicy.schema,
             storeSubspace: subspace, container: container, transaction: transaction, workMeter: workMeter)
         if let layout = prepared.runtime.rowLayout {
-            let rows = ScalarRows(layout, items: itemSubspace, transaction: transaction)
+            let rows = try await ScalarRows(layout, items: itemSubspace, transaction: transaction)
             try await rows.remove(prepared.identifier)
         } else {
+            try await ScalarRows.maintainSelection(for: prepared.runtime, engine: container.engine,
+                items: itemSubspace, transaction: transaction, identifier: prepared.identifier, model: nil)
             try await prepared.storage.delete(for: prepared.key)
         }
     }

@@ -1,4 +1,5 @@
 #if POSTGRESQL
+import Database
 import DatabaseEngine
 import DatabaseKit
 import DatabaseRuntime
@@ -37,7 +38,7 @@ struct ScalarAuthorityTests {
         func open(_ rows: Bool) async throws -> DBContainer {
             let model = try DatabaseFrameworkRuntime.entity(Warehouse.self)
             return try await PostgreSQLScenarioCoordinator.shared.makeContainer(
-                schema: schema, entityRuntimes: [rows ? try model.storingRows() : model])
+                schema: schema, entityRuntimes: [rows ? try model.storingRows() : model.storingKeys()])
         }
         let original = try await open(initial)
         try await original.testBaseContext().withTransaction { transaction in
@@ -55,6 +56,34 @@ struct ScalarAuthorityTests {
             try await tx.fetch(Warehouse.self, identifiedBy: "kept", consistency: .snapshot)
         }
         #expect(saved?.capacity == 42)
+    }
+
+    @Test func primaryKeyWindowsStayWithinInputBudget() async throws {
+        try await PostgreSQLScenarioCoordinator.shared.withIsolatedScenario {
+            let schema = try Schema(entities: [InventoryItem.schemaEntity])
+            let db = try await PostgreSQLScenarioCoordinator.shared.makeContainer(
+                schema: schema, entityRuntimes: [DatabaseFrameworkRuntime.entity(InventoryItem.self)])
+            defer { await db.shutdown() }
+            let context = db.testBaseContext()
+            try await context.withTransaction { transaction in
+                for n in 1000..<1200 {
+                    let item = InventoryItem(id: String(n), title: "Title", available: Int32(n/2), enabled: true)
+                    try await transaction.save(item, precondition: .notExists)
+                }
+            }
+            let selection = try InventoryItem.select(#field(\InventoryItem.id))
+            let query = context.query(selection)
+            let first = try await query.page(size: 30, budget: .init(maximumWorkUnits: 100))
+            let continuationPosition = try #require(first.nextCursor)
+            let next = try await query.page(size: 30, after: continuationPosition,
+                                            budget: .init(maximumWorkUnits: 100))
+            #expect(first.items.count == 30)
+            #expect(next.items.first?.values == [.primitive(.string("1030"))])
+            let sorted = context.fetch(InventoryItem.self).orderBy(InventoryItem.fields.available, .descending)
+            let sortedPage = try await sorted.page(size: 3, includeTotalCount: true)
+            #expect(sortedPage.totalCount == 200)
+            #expect(sortedPage.items.map(\.id) == ["1198","1199","1196"])
+        }
     }
 
     enum Stop: Error { case rollback }

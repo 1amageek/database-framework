@@ -39,7 +39,7 @@ extension QueryExecutor {
         }
         let order = query.sortDescriptors
         let ordering = order.isEmpty ? nil : order.map { $0.fieldName }
-        try policy.authorizeList(entityName: T.persistableType, limit: size, offset: cursor?.offset, orderBy: ordering)
+        try policy.authorizeList(entityName: T.persistableType, limit: size, offset: cursor?.offset ?? query.fetchOffset, orderBy: ordering)
         if includeTotalCount {
             try policy.authorizeList(entityName: T.persistableType, limit: nil, offset: nil, orderBy: nil)
         }
@@ -53,7 +53,16 @@ extension QueryExecutor {
         try policy.authorizeFields(.init(fieldsByEntity: [T.persistableType: required]))
         return try await context.withTransaction(requiredAccess: .read, configuration: .readOnly) { transaction in
             let access = transaction.storageAccess
-            let rowLayout = policy.entityRuntime(named: T.persistableType)?.rowLayout
+            guard let runtime = policy.entityRuntime(named: T.persistableType) else {
+                throw QueryPageError.unsupportedSelection
+            }
+            let rowLayout = try ScalarLayout.selection(for: runtime, engine: context.container.engine)
+            let keyedPrefix = rowLayout == nil && context.container.engine.admitsSQLRows
+            if keyedPrefix {
+                guard !continuing, cursor == nil, !includeTotalCount, !countOnly,
+                      query.predicates.isEmpty, order.isEmpty, query.fetchOffset == nil,
+                      query.fetchLimit == size else { throw QueryPageError.unsupportedSelection }
+            }
             let version = rowLayout == nil && access.capabilities.readVersion ? try await access.getReadVersion() : nil
             if let cursor, (rowLayout == nil && cursor.position != version) || cursor.domain !== access.transactionDomain { throw QueryPageError.invalidCursor }
             let path = query.partitionBinding ?? DirectoryPath<T>()
@@ -63,28 +72,54 @@ extension QueryExecutor {
                 return QueryPage(items: [], totalCount: includeTotalCount ? 0 : nil, nextCursor: nil)
             }
             if let layout = rowLayout {
-                guard !policy.requiresPerEntityReadAuthorization, query.forcedIndex == nil,
-                      query.fetchOffset == nil, order.isEmpty || (order.count == 1 &&
-                        order[0].fieldName == "id" && order[0].distance == nil && order[0].order == .ascending),
+                guard !policy.requiresPerEntityReadAuthorization || (!includeTotalCount && columns.isEmpty),
+                      query.forcedIndex == nil,
+                      !countOnly || query.fetchOffset == nil, order.allSatisfy({ $0.distance == nil }),
                       size < 4096 else { throw QueryPageError.unsupportedSelection }
-                let rows = ScalarRows(layout, items: store.itemSubspace, transaction: access)
+                let rows = try await ScalarRows(layout, items: store.itemSubspace, transaction: access)
                 let filters = try layout.filters(query.predicates)
-                let selected = try columns.map(layout.column)
-                guard let stamp = try await rows.revision() else {
+                let needsSource = layout.isIndex && !layout.coversModel && columns.isEmpty
+                let selected = needsSource ? [0] : try columns.map(layout.column)
+                try await rows.validateCoverage(in: store.itemSubspace)
+                guard let stamp = rows.initialRevision else {
                     guard cursor == nil else { throw QueryPageError.invalidCursor }
                     return QueryPage(items: [], totalCount: includeTotalCount ? 0 : nil, nextCursor: nil)
                 }
                 if let cursor, cursor.key != stamp { throw QueryPageError.invalidCursor }
-                let page = try await rows.page(filters: filters, selected: selected, size: size, after: cursor,
-                    continuing: continuing, includeTotalCount: includeTotalCount, countOnly: countOnly, meter: meter)
+                var sorting = try order.map { descriptor in
+                    (try layout.column(descriptor.field), descriptor.order == .descending)
+                }
+                if !sorting.contains(where: { $0.0 == 0 }) { sorting.append((0,false)) }
+                let page = try await rows.page(filters: filters, selected: selected, sorting: sorting, size: size, after: cursor,
+                    offset: query.fetchOffset ?? 0, continuing: continuing, includeTotalCount: includeTotalCount, countOnly: countOnly, meter: meter)
                 var next: QueryPageCursor?
                 if let last = page.last {
                     next = QueryPageCursor(sql: sql, fingerprint: fingerprint, fields: columns, position: 0,
                         domain: access.transactionDomain, generation: policy.schemaGeneration,
                         runtime: policy.schemaLease.executionRuntimeFingerprint, authorization: policy.authorization,
-                        key: stamp, values: [.string(last)], offset: (cursor?.offset ?? 0) + page.items.count)
+                        key: stamp, values: last, offset: (cursor?.offset ?? 0) + page.items.count)
                 }
-                let output = try page.items.map(transform)
+                var output = [Output]()
+                output.reserveCapacity(page.items.count)
+                for row in page.items {
+                    let model: PersistedModel
+                    if needsSource {
+                        guard case .string(let id) = row.value(forFieldNamed: "id") else {
+                            throw RelationPlan.Failure.corrupt
+                        }
+                        let storage = context.container.itemStorageFactory.make(
+                            transaction: access, blobsSubspace: store.blobsSubspace)
+                        let key = store.itemSubspace.subspace(layout.name).pack(Tuple(id))
+                        guard let data = try await storage.readRetained(for: key, snapshot: true,
+                            workMeter: meter, stage: .storageRow) else { throw RelationPlan.Failure.corrupt }
+                        let source = try DataAccess.deserializePersistedModel(data, expectedEntity: layout.name)
+                        model = try runtime.canonicalized(source)
+                    } else {
+                        model = row
+                    }
+                    try policy.authorizeGet(model, fields: required)
+                    output.append(try transform(model))
+                }
                 try meter.checkpoint(at: .resultMaterialization)
                 return QueryPage(items: output, totalCount: page.total, nextCursor: next)
             }
@@ -93,7 +128,7 @@ extension QueryExecutor {
             var count: UInt64 = 0
             var remaining = 0
             try await store.consumePageCandidates(for: query, transaction: access,
-                startingAfter: seek, workMeter: meter) { key, bytes, orderedByKey in
+                startingAfter: seek, limit: keyedPrefix ? size : 0, workMeter: meter) { key, bytes, orderedByKey in
                 try meter.consume(at: .storageRow)
                 let reservation = try meter.reserveIntermediate(rows: 1, bytes: UInt64(bytes.count + key.count), at: .bindingCandidate)
                 let model = try DataAccess.deserializePersistedModel(bytes, expectedEntity: T.persistableType)

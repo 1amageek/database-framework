@@ -81,3 +81,14 @@ final class ContainerStorageEngine: StorageEngine, Sendable {
         )
     }
 }
+
+extension ContainerStorageEngine {
+    var supportsSQLRows: Bool { lifecycle.supportsSQLRows }
+}
+
+extension StorageEngine {
+    var admitsSQLRows: Bool {
+        if let container = self as? ContainerStorageEngine { return container.supportsSQLRows }
+        return self is any SQLRowStorageEngine
+    }
+}

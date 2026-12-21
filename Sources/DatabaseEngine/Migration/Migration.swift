@@ -864,6 +864,79 @@ public struct MigrationContext: Sendable {
         }
     }
 
+    /// During an offline schema change only, project the upgraded values into
+    /// the new index namespace. Replays replace the same rows before publication.
+    private func migrateSelectionColumns() async throws {
+        guard container.engine.admitsSQLRows else { return }
+        for entity in schema.entities {
+            guard let old = sourceSchema.entity(named: entity.name), old.fields != entity.fields,
+                  let runtime = runtimeConfiguration.entityRuntimes.registration(named: entity.name),
+                  let target = try ScalarLayout.selection(for: runtime, engine: container.engine),
+                  target.isIndex else { continue }
+            guard !entity.hasDynamicDirectory else { throw QueryPageError.unsupportedSelection }
+            let info = try storeInfo(for: entity.name, source: true)
+            let items = info.subspace.subspace(SubspaceKey.items)
+            let (begin, end) = items.subspace(entity.name).range()
+            var last: ByteString?
+            repeat {
+                let after = last
+                last = try await withAuthorizedTransaction(configuration: .batch) { transaction in
+                    let storage = self.container.itemStorageFactory.make(
+                        transaction: transaction, blobsSubspace: info.blobsSubspace)
+                    var cursor = storage.scan(begin: begin, end: end, startingAfter: after,
+                                              snapshot: true, limit: 128).makeAsyncIterator()
+                    var batch: [(ByteString, PersistedModel)] = []
+                    while let (key, bytes) = try await cursor.next() {
+                        let original = try DataAccess.deserializePersistedModel(bytes, expectedEntity: entity.name)
+                        let model = try runtime.canonicalized(original)
+                        batch.append((key, model))
+                    }
+                    if batch.isEmpty { return nil }
+                    let output = try await ScalarRows(target, items: items, transaction: transaction)
+                    if output.initialRevision == nil { try await output.execute(.create(unique: [], indexes: [])) }
+                    for (_, model) in batch { try await output.write(model, replacing: true) }
+                    return batch.count == 128 ? batch.last?.0 : nil
+                }
+            } while last != nil
+        }
+    }
+
+    // Each batch commits independently. Replaying an interrupted stage
+    // replaces the same target identifiers without modifying its source.
+    func copyChangedRows() async throws {
+        try await migrateSelectionColumns()
+        let sources = try container.migrationLayouts(for: sourceSchema)
+        for source in sources {
+            guard let entity = schema.entity(named: source.name) else { continue }
+            let target = try ScalarLayout(entity)
+            let runtime = EntityRuntimeDefinition(schemaDriven: entity).registration()
+            guard target.signature != source.signature else { continue }
+            let columns = Array(source.fields.indices)
+            var lower: String?
+            repeat {
+                let filters = lower.map { [RelationPlan.Filter(0,.greater,.text($0))] } ?? []
+                lower = try await withAuthorizedTransaction(configuration: .batch) { transaction -> String? in
+                    let info = try self.storeInfo(for: entity.name, source: true)
+                    let items = info.subspace.subspace(SubspaceKey.items)
+                    let input = try await ScalarRows(source, items: items, transaction: transaction)
+                    guard try await input.revision() != nil else { return nil }
+                    let output = try await ScalarRows(target, items: items, transaction: transaction)
+                    let page = try await input.execute(.select(fields: columns, limit: 128), filters: filters)
+                    var last: String?
+                    for row in page {
+                        guard case .text(let id) = row.first else { throw RelationPlan.Failure.corrupt }
+                        let original = try source.decode(row, columns: columns)
+                        let model = try runtime.canonicalized(original)
+                        let exists = try await output.existing(Tuple(id), creating: true) != nil
+                        try await output.write(model, replacing: exists)
+                        last = id
+                    }
+                    return page.count == 128 ? last : nil
+                }
+            } while lower != nil
+        }
+    }
+
     // MARK: - Batch Data Operations (FDB Extensions)
 
     /// Enumerate all items of a Persistable type with batch processing
@@ -923,6 +996,37 @@ public struct MigrationContext: Sendable {
                         continuation.finish()
                         return
                     }
+                    if let layout = try container.migrationLayouts(for:self.sourceSchema).first(where:{ $0.name == itemType }) {
+                        guard batchSize > 0 else { throw RelationPlan.Failure.invalid }
+                        // A resumed stage may have already written keyed target
+                        // records. Validate them with the same canonical decoder.
+                        let staged = ItemEnumerator<T>(itemType: itemType, storeInfo: info,
+                            container: container, batchSize: batchSize, targetRuntime: targetRuntime)
+                        for try await _ in staged.makeStream() {
+                            throw DatabaseRuntimeError.internalError("Failed to decode a persisted row: conflicting keyed record in SQL scope")
+                        }
+                        let columns = Array(layout.fields.indices)
+                        let limit = min(batchSize,4096)
+                        var last: String?
+                        repeat {
+                            try Task.checkCancellation()
+                            let filters = last.map { [RelationPlan.Filter(0,.greater,.text($0))] } ?? []
+                            let page = try await self.withAuthorizedTransaction(configuration:.readOnly) { transaction in
+                                let rows = try await ScalarRows(layout,items:info.subspace.subspace(SubspaceKey.items),transaction:transaction)
+                                guard try await rows.revision() != nil else { return [[RelationPlan.Value]]() }
+                                return try await rows.execute(.select(fields:columns,limit:limit),filters:filters)
+                            }
+                            for row in page {
+                                guard case .text(let key) = row.first else { throw RelationPlan.Failure.corrupt }
+                                last = key
+                                let model = try layout.decode(row,columns:columns)
+                                continuation.yield(try model.decode(as:T.self))
+                            }
+                            if page.count < limit { break }
+                        } while true
+                        continuation.finish()
+                        return
+                    }
                     let enumerator = ItemEnumerator<T>(
                         itemType: itemType,
                         storeInfo: info,
@@ -962,12 +1066,25 @@ public struct MigrationContext: Sendable {
                 for: T.self,
                 transaction: transaction
             )
+            if let layout = self.runtimeConfiguration.entityRuntimes.registration(named:itemType)?.rowLayout {
+                let rows = try await ScalarRows(layout,items:subspace.subspace(SubspaceKey.items),transaction:transaction)
+                let exists = try await rows.existing(identifier,creating:true) != nil
+                let model = try PersistedModel(item)
+                try await rows.write(model,replacing:exists)
+                return
+            }
             let itemKey = subspace.subspace(SubspaceKey.items)
                 .subspace(itemType).pack(identifier)
             let storage = self.container.itemStorageFactory.make(
                 transaction: transaction,
                 blobsSubspace: subspace.subspace(SubspaceKey.blobs)
             )
+            if let runtime = self.runtimeConfiguration.entityRuntimes.registration(named: itemType),
+               self.container.engine.admitsSQLRows {
+                let items = subspace.subspace(SubspaceKey.items)
+                try await ScalarRows.maintainSelection(for: runtime, engine: self.container.engine,
+                    items: items, transaction: transaction, identifier: identifier, model: try PersistedModel(item))
+            }
             try await storage.write(data, for: itemKey)
         }
     }
@@ -990,12 +1107,23 @@ public struct MigrationContext: Sendable {
                 for: T.self,
                 transaction: transaction
             )
+            if let layout = self.runtimeConfiguration.entityRuntimes.registration(named:itemType)?.rowLayout {
+                let rows = try await ScalarRows(layout,items:subspace.subspace(SubspaceKey.items),transaction:transaction)
+                if try await rows.existing(identifier) != nil { try await rows.remove(identifier) }
+                return
+            }
             let itemKey = subspace.subspace(SubspaceKey.items)
                 .subspace(itemType).pack(identifier)
             let storage = self.container.itemStorageFactory.make(
                 transaction: transaction,
                 blobsSubspace: subspace.subspace(SubspaceKey.blobs)
             )
+            if let runtime = self.runtimeConfiguration.entityRuntimes.registration(named: itemType),
+               self.container.engine.admitsSQLRows {
+                let items = subspace.subspace(SubspaceKey.items)
+                try await ScalarRows.maintainSelection(for: runtime, engine: self.container.engine,
+                    items: items, transaction: transaction, identifier: identifier, model: nil)
+            }
             try await storage.delete(for: itemKey)
         }
     }
@@ -1022,6 +1150,16 @@ public struct MigrationContext: Sendable {
                     for: T.self,
                     transaction: transaction
                 )
+                if let layout = self.runtimeConfiguration.entityRuntimes.registration(named:itemType)?.rowLayout {
+                    let rows = try await ScalarRows(layout,items:subspace.subspace(SubspaceKey.items),transaction:transaction)
+                    for value in batch {
+                        let key = try value.persistableIdentifierTuple()
+                        let exists = try await rows.existing(key,creating:true) != nil
+                        let model = try PersistedModel(value)
+                        try await rows.write(model,replacing:exists)
+                    }
+                    return
+                }
                 let itemSubspace = subspace.subspace(SubspaceKey.items)
                     .subspace(itemType)
                 let storage = self.container.itemStorageFactory.make(
@@ -1032,6 +1170,12 @@ public struct MigrationContext: Sendable {
                     let data = try DataAccess.serialize(item)
                     let identifier = try item.persistableIdentifierTuple()
                     let itemKey = itemSubspace.pack(identifier)
+                    if let runtime = self.runtimeConfiguration.entityRuntimes.registration(named: itemType),
+                       self.container.engine.admitsSQLRows {
+                        let items = subspace.subspace(SubspaceKey.items)
+                        try await ScalarRows.maintainSelection(for: runtime, engine: self.container.engine,
+                            items: items, transaction: transaction, identifier: identifier, model: try PersistedModel(item))
+                    }
                     try await storage.write(data, for: itemKey)
                 }
             }
@@ -1060,6 +1204,14 @@ public struct MigrationContext: Sendable {
                     for: T.self,
                     transaction: transaction
                 )
+                if let layout = self.runtimeConfiguration.entityRuntimes.registration(named:itemType)?.rowLayout {
+                    let rows = try await ScalarRows(layout,items:subspace.subspace(SubspaceKey.items),transaction:transaction)
+                    for value in batch {
+                        let key = try value.persistableIdentifierTuple()
+                        if try await rows.existing(key) != nil { try await rows.remove(key) }
+                    }
+                    return
+                }
                 let itemSubspace = subspace.subspace(SubspaceKey.items)
                     .subspace(itemType)
                 let storage = self.container.itemStorageFactory.make(
@@ -1069,6 +1221,12 @@ public struct MigrationContext: Sendable {
                 for item in batch {
                     let identifier = try item.persistableIdentifierTuple()
                     let itemKey = itemSubspace.pack(identifier)
+                    if let runtime = self.runtimeConfiguration.entityRuntimes.registration(named: itemType),
+                       self.container.engine.admitsSQLRows {
+                        let items = subspace.subspace(SubspaceKey.items)
+                        try await ScalarRows.maintainSelection(for: runtime, engine: self.container.engine,
+                            items: items, transaction: transaction, identifier: identifier, model: nil)
+                    }
                     try await storage.delete(for: itemKey)
                 }
             }
@@ -1090,6 +1248,19 @@ public struct MigrationContext: Sendable {
         avgRowSizeBytes: Int = 500
     ) async throws -> Int {
         let itemType = T.persistableType
+
+        if let layout = try container.migrationLayouts(for: sourceSchema).first(where: { $0.name == itemType }) {
+            return try await withAuthorizedTransaction(configuration: .readOnly) { transaction in
+                guard let directory = try await self.container.openDirectory(for: type, transaction: transaction)
+                else { return 0 }
+                let rows = try await ScalarRows(layout, items: directory.subspace(SubspaceKey.items), transaction: transaction)
+                guard try await rows.revision() != nil else { return 0 }
+                let result = try await rows.execute(.count)
+                guard case .integer(let total) = result.first?.first, let value = Int(exactly: total)
+                else { throw RelationPlan.Failure.corrupt }
+                return value
+            }
+        }
 
         // Each scan opens the Directory in its own read transaction. One no
         // write ever created holds no item, so the count is zero rather than a

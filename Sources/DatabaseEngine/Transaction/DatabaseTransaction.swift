@@ -1418,6 +1418,12 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
             )
             return try DatabaseRetainedPersistedModels(buffer: empty.finish())
         }
+        if let layout = runtime.rowLayout {
+            let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            return try await rows.catalogRows(runtime: runtime, policy: readPolicy,
+                fields: authorizedFields, limit: limit, offset: offset, after: startingAfterIdentifier,
+                meter: workMeter)
+        }
         let (begin, end) = subspaces.items.subspace(entity).range()
         let entitySubspace = subspaces.items.subspace(entity)
         let startingAfter = try startingAfterIdentifier.map {
@@ -2164,7 +2170,7 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
         consistency: TransactionReadConsistency
     ) async throws -> Model? {
         if let layout = try entityRuntime(named: Model.persistableType).rowLayout {
-            let rows = ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
             let identifier = try PersistableIdentifierKeyCodec.tuple(for: id)
             guard let model = try await rows.existing(identifier) else { return nil }
             try readPolicy.authorizeGet(model)

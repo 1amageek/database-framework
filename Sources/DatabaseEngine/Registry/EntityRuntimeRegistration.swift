@@ -947,7 +947,7 @@ public struct EntityRuntimeDefinition: Sendable {
         return usesRichExpression
     }
 
-    private static func fetchSchemaDrivenRows(
+    fileprivate static func fetchSchemaDrivenRows(
         entity: Schema.Entity,
         context: DatabaseContext,
         sourceName: String,
@@ -1603,11 +1603,22 @@ private func makeCanonicalEntityIndex(
 
 public struct EntityRuntimeRegistration: Sendable {
     private(set) var rowLayout: ScalarLayout?
+    private(set) var usesKeyedStorage = false
 
-    /// Use typed SQL rows in a new static directory generation. Existing keyed
+    /// Open a pre-existing keyed authority for migration. This never enables
+    /// candidate scanning for SQL page requests.
+    public func storingKeys() -> Self {
+        var registration = self
+        registration.rowLayout = nil
+        registration.usesKeyedStorage = true
+        return registration
+    }
+
+    /// Use typed SQL rows in a new directory generation. Existing keyed
     /// items must be migrated before activating this registration.
     public func storingRows() throws -> Self {
         var registration = self
+        registration.usesKeyedStorage = false
         registration.rowLayout = try ScalarLayout(entity)
         return registration
     }
@@ -1850,7 +1861,13 @@ public struct EntityRuntimeRegistration: Sendable {
         options: ReadExecutionContext,
         transaction: DatabaseReadTransaction
     ) async throws -> EntityTableRows {
-        try await fetchTableRowsOperation(
+        if rowLayout != nil {
+            return try await EntityRuntimeDefinition.fetchSchemaDrivenRows(
+                entity: entity, context: context, sourceName: sourceName,
+                selectQuery: selectQuery, authorizationRequirement: authorizationRequirement,
+                options: options, transaction: transaction)
+        }
+        return try await fetchTableRowsOperation(
             context,
             sourceName,
             selectQuery,
