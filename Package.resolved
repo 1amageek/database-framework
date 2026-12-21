@@ -1,5 +1,5 @@
 {
-  "originHash" : "4e92cd5f3cbdb9e7822e5b8362962a38f3f39e945cebbd6931b779d299cc5b29",
+  "originHash" : "f95be462ebfa442f2a4fb97d7365aa56ad7b34e22a27da52706c772da6d2d4a0",
   "pins" : [
     {
       "identity" : "database-client",
@@ -60,7 +60,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/1amageek/storage-kit.git",
       "state" : {
-        "revision" : "a60b6ec7aeea1a9892f34d9f95e0f5d27dbac928"
+        "revision" : "335cf85ebd65254b14d0971cdb42b56494ef9962"
       }
     },
     {

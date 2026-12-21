@@ -11,6 +11,7 @@ public struct SpatialSelection: Sendable {
     private let predicate, km, bottom, top, latitude: String
     private let distanceOrder, unrestricted: Bool
     private let envelope, longitude: String
+    private let containment: String
     private let fixedRadius: String?
 
     public init(days:Range<Int>, group:String?, flag:Bool, bounds:[Double]?,
@@ -53,7 +54,14 @@ public struct SpatialSelection: Sendable {
             bottom = south
             top = north
         }
-        unrestricted = bounds == nil && radius == nil && group == nil && !flag && labels.isEmpty && !days.isEmpty
+        let simple = radius == nil && group == nil && !flag && labels.isEmpty && !days.isEmpty
+        unrestricted = bounds == nil && simple
+        if simple, let bounds, bounds.count == 4 {
+            containment = SpatialBlocks.contained(west:"CAST(?3 AS REAL)",south:south,
+                east:"CAST(?5 AS REAL)",north:north,crossing:bounds[2] < bounds[0])
+        } else {
+            containment = unrestricted ? "1" : "0"
+        }
         if box, let bounds {
             envelope = "(summary->>3>=CAST(?3 AS REAL) " + (bounds[2] >= bounds[0] ? "AND" : "OR") + " summary->>2<=CAST(?5 AS REAL))"
         } else {
@@ -65,7 +73,7 @@ public struct SpatialSelection: Sendable {
         distanceOrder = center != nil
     }
 
-    private func matches(radius:String? = nil, reach:String? = nil, partial:Bool = false, single:Bool = false) -> String {
+    private func matches(radius:String? = nil, reach:String? = nil, partial:Bool = false, single:Bool = false, periods:Bool = false) -> String {
         var low = bottom, high = top
         if let radius {
             let span = "("+radius+")*180.0/(6371*pi())+0.00000001"
@@ -73,7 +81,6 @@ public struct SpatialSelection: Sendable {
             high = "min("+high+","+latitude+"+("+span+"))"
         }
         let blocks = single ? "spatial_blocks WHERE north=91 AND east=181 AND fence=''" : SpatialBlocks.range(south:low,north:high)
-        let range = blocks + (partial ? " AND NOT ("+complete+")" : "")
         var intersects = envelope
         if let bound = radius ?? fixedRadius {
             // Along the shortest path |latitude| never exceeds this
@@ -89,26 +96,29 @@ public struct SpatialSelection: Sendable {
         let projection = columns.enumerated().map { index,name in
             "json_extract(data,'$['||pos||'][\(index)]') AS "+name
         }.joined(separator:",")
+        let output = periods ? "id,category,firstDay AS lo,lastDay AS hi,parts,spans" : "id,ordering,category,"+km+" AS km"
         let outer = reach == nil ? "" : "r,"
         let source = reach.map { "(SELECT "+$0+" AS r LIMIT -1 OFFSET 0) CROSS JOIN " } ?? ""
+        let range = partial ? "WHERE " : "FROM "+source+blocks+" AND "
         return """
-        SELECT \(outer)id,ordering,category,\(km) AS km FROM (
-          SELECT \(outer)\(projection) FROM (SELECT \(outer)jsonb(points) AS data FROM \(source)\(range) AND (summary IS NULL OR (summary->>1>=\(low) AND summary->>0<=\(high) AND \(intersects))) LIMIT -1 OFFSET 0)
+        SELECT \(outer)\(output) FROM (
+          SELECT \(outer)\(projection) FROM (SELECT \(outer)jsonb(points) AS data \(range) (summary IS NULL OR (summary->>1>=\(low) AND summary->>0<=\(high) AND \(intersects))) LIMIT -1 OFFSET 0)
           CROSS JOIN \(SpatialBlocks.positions) WHERE pos<json_array_length(data)
         ) point WHERE lat BETWEEN \(low) AND \(high) AND \(predicate)
         """
     }
 
     // A single interval covering the search window is sufficient to
-    // count a whole block. Edited blocks have no such proof.
+    // count a whole block when the full envelope is also contained.
     private var complete:String {
-        "summary IS NOT NULL AND summary->>6=1 AND summary->>4<=CAST(?2 AS INTEGER) AND summary->>5>=CAST(?1 AS INTEGER)"
+        containment+" AND summary IS NOT NULL AND summary->>6=1 AND summary->>4<=CAST(?2 AS INTEGER) AND summary->>5>=CAST(?1 AS INTEGER)"
     }
 
     public var total:String {
-        if !unrestricted { return "SELECT count(*) AS total FROM ("+matches()+")" }
+        if containment == "0" { return "SELECT count(*) AS total FROM ("+matches()+")" }
         let partial = matches(partial:true)
-        return "SELECT coalesce(sum(summary->>7),0)+(SELECT count(*) FROM ("+partial+")) AS total FROM spatial_blocks WHERE north>=-90 AND "+complete
+        let blocks = SpatialBlocks.range(south: bottom, north: top)
+        return "SELECT coalesce(sum(CASE WHEN "+complete+" THEN summary->>7 ELSE (SELECT count(*) FROM ("+partial+")) END),0) AS total FROM "+blocks
     }
 
     public func page(limit:Int, offset:Int, single:Bool = false) -> String {
@@ -124,7 +134,12 @@ public struct SpatialSelection: Sendable {
         }
         let slice = " ORDER BY km,ordering,id LIMIT "+take+" OFFSET "+skip
         if !distanceOrder {
-            return "SELECT id,("+total+") AS total FROM ("+source+")"+slice
+            // Fully contained blocks certify membership without materializing
+            // matches. Count equality also rules out missing locations.
+            let sorted = "SELECT id FROM ("+source+")"+slice
+            let ordered = "SELECT id FROM members INDEXED BY ordered_members ORDER BY ordering,id LIMIT "+take+" OFFSET "+skip
+            let page = "CASE WHEN total=(SELECT size FROM collection_head) THEN (SELECT jsonb_group_array(id) FROM ("+ordered+")) ELSE (SELECT jsonb_group_array(id) FROM ("+sorted+")) END"
+            return "SELECT json_extract(ids,'$['||i||']') AS id,total FROM (SELECT total,"+page+" AS ids FROM ("+total+" LIMIT -1 OFFSET 0) WHERE total>"+skip+" LIMIT -1 OFFSET 0) CROSS JOIN "+indices+" WHERE i<total-"+skip
         }
         // A successful inclusive probe proves that no point outside it
         // can enter this slice. Use independent index probes. Correlated
@@ -156,6 +171,8 @@ public struct SpatialSelection: Sendable {
         ) CROSS JOIN \(indices) WHERE i<total-\(skip)
         """
     }
+
+    var intervals: String { matches(periods:true) }
 
     var members:String { matches() }
 

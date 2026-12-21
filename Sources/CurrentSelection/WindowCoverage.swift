@@ -26,8 +26,10 @@ public struct WindowCoverage {
         """
     }
 
-    private let projection: String?
+    private let projection: String
+    public private(set) var total: String
     public static let span = "SELECT coalesce(max(last-first),0) AS span,EXISTS(SELECT 1 FROM window_pages WHERE page>0) AS multiple FROM periods INDEXED BY widest_period"
+    public let filterArguments: [String]
     public let arguments: [String]
     public let statement: String
 
@@ -36,7 +38,9 @@ public struct WindowCoverage {
                 limit: Int = 30, offset: Int = 0, seed: UInt32? = nil, multiple:Bool? = nil, labels:[String] = [], includedGroups:[String] = []) {
         if center != nil || bounds != nil || radius != nil {
             let query = SpatialSelection(days:days,group:group,flag:flag,bounds:bounds,center:center,radius:radius,labels:labels,includedGroups:includedGroups)
-            projection = nil
+            filterArguments = query.arguments
+            projection = query.intervals
+            total = query.total
             if let seed {
                 (statement,arguments) = query.rotatedPage(seed:seed,lanes:lanes,limit:limit)
             } else {
@@ -63,6 +67,7 @@ public struct WindowCoverage {
                 clauses.append("EXISTS(SELECT 1 FROM labels t WHERE t.id="+field(0)+" AND t.label=?"+String(args.count)+")")
             }
         }
+        filterArguments = args
         if flag { clauses.append(field(2)+"=1") }
         clauses.append(field(5)+"<="+high+" AND "+field(6)+">="+low)
         clauses.append("("+field(7)+"=1 OR "+field(5)+">="+low+" OR "+field(6)+"<="+high+" OR "+Self.overlaps(field(8),field(7),field(0),low,high)+")")
@@ -72,6 +77,7 @@ public struct WindowCoverage {
         let source = Self.orderedSource(multiple)
         let facts = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,0 AS km,a,b,pos FROM ("+source+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+available+" AND "+predicate
         projection = "SELECT "+field(0)+" AS id,"+field(1)+" AS category,"+field(5)+" AS lo,"+field(6)+" AS hi,"+field(7)+" AS parts,"+field(8)+" AS spans FROM ("+OrderedLeaves.windows+") CROSS JOIN "+OrderedLeaves.windowPositions+" WHERE "+predicate
+        total = "SELECT count(*) AS total FROM ("+projection+")"
         let take = String(max(0,limit))
         let skip = String(max(0,offset))
         let positions = Self.indices(max(1,min(30,limit)), "i")
@@ -94,6 +100,7 @@ public struct WindowCoverage {
             } else {
                 statistics = "SELECT count(*) AS total"+packed
             }
+            total = statistics
             let slice = " LIMIT "+take+" OFFSET "+skip
             let head = "(SELECT jsonb_group_array(id) FROM (SELECT id FROM ("+facts+")"+slice+"))"
             statement = """
@@ -310,7 +317,7 @@ extension WindowCoverage {
     /// Intersect the selected intervals with a calendar of at most 31 consecutive keys.
     /// Each member contributes one bit per day, even with overlapping intervals.
     public func dailyCounts(first: Int, lanes: [String]) -> (statement: String, arguments: [String])? {
-        guard let projection, !lanes.isEmpty, lanes.count <= 16,
+        guard !lanes.isEmpty, lanes.count <= 16,
               first >= 0, first <= 99999969 else { return nil }
         let end = first + 30
         let match = Self.overlaps("spans","parts","item.id","(day+\(first))","(day+\(first))")
@@ -322,21 +329,31 @@ extension WindowCoverage {
         FROM (\(projection) LIMIT -1 OFFSET 0) item
         WHERE lo<=\(end) AND hi>=\(first) LIMIT -1 OFFSET 0
         """
-        var args = arguments
+        var args = filterArguments
         var cells = [String]()
+        var counts = [String]()
         var categories = [String]()
         for lane in lanes {
             args.append(lane)
             let key = "?" + String(args.count)
             categories.append(key)
+            counts.append("count(*) FILTER(WHERE category=\(key))")
             let sums = (0..<31).map { "count(*) FILTER(WHERE category=\(key) AND mask & \(1 << $0))" }
             cells.append("jsonb_array("+sums.joined(separator:",")+")")
         }
+        // A shared interval pattern needs only one count per category. If
+        // patterns differ, compute exact cells without a per-member sorter.
         let sql = """
         SELECT day+\(first) AS d,json_extract(names,'$['||lane||']') AS category,
-               json_extract(cells,'$['||lane||']['||day||']') AS total
-        FROM (SELECT jsonb_array(\(categories.joined(separator:","))) AS names,
-                     jsonb_array(\(cells.joined(separator:","))) AS cells FROM (\(masks)))
+               CASE WHEN low=high THEN CASE WHEN low & (1<<day)
+                 THEN json_extract(counts,'$['||lane||']') ELSE 0 END
+                 ELSE json_extract(cells,'$['||lane||']['||day||']') END AS total
+        FROM (SELECT *,CASE WHEN low<>high THEN
+              (SELECT jsonb_array(\(cells.joined(separator:","))) FROM (\(masks))) END AS cells
+              FROM (SELECT min(mask) AS low,max(mask) AS high,
+                    jsonb_array(\(categories.joined(separator:","))) AS names,
+                    jsonb_array(\(counts.joined(separator:","))) AS counts FROM (\(masks)))
+              LIMIT -1 OFFSET 0)
         CROSS JOIN \(Self.indices(31,"day")) CROSS JOIN \(Self.indices(lanes.count,"lane"))
         WHERE total>0
         """

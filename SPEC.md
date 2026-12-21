@@ -1,0 +1,24 @@
+### Versioned graph neighborhoods and covered selection
+StorageKit owns transactionally maintained spatial blocks and conservative
+containment tests. Unknown summaries require exact filtering. Rebuild spatial
+metadata atomically, checking cardinality and membership before commit.
+The framework binds named graph scope before the first index scan. Directed
+paths retain the identifier of each supporting record, including parallel edges.
+Bound work before expanding the next level. A failed read has no partial result.
+A selection plan must bind one filter to its ordered slice, distinct total and
+day counts. Use covering intervals on spatial and ordered indexes, including
+multiple disjoint intervals. Never join each spatial hit to its period records
+when spans are covered. Scalar and aggregate results remain in one read snapshot.
+Test rollback, missing metadata, crossing longitude, omitted coordinates,
+revision isolation, cycles and independently computed daily counts.
+
+Declared ordered keys over scalar SQLite fields must produce searchable
+physical paths for derived selections. Install on creation and allow a
+trusted migration to prepare existing scopes. A revision-only access path
+must also serve prefix queries ordered by stable identity.
+
+Graph continuation is a local, immutable capability. A page can suspend only
+within the same graph, predicate, direction, start and walk budget. It retains
+the unresolved frontier and charges work across pages. Budget exhaustion is a
+failure, not a successful end. The caller reauthorizes the scope on each use.
+Check interruption before expanding a vertex and before returning a page.

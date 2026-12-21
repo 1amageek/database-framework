@@ -58,3 +58,35 @@ extension SelectionStore {
         try database.perform("DETACH DATABASE archived")
     }
 }
+
+extension SelectionStore {
+    /// Reinstall spatial maintenance in a private copy of a verified catalog.
+    /// Readers see either complete layout, never intermediate DDL.
+    public func rebuildSpatialIndex(expecting head: SelectionRevision) throws {
+        try database.write {
+            let rows = try database.rows(SelectionRelations.head,limit:1)
+            guard rows == [[.text(head.revision),.integer(Int64(head.size)),.text(head.receipt)]] else {
+                throw Failure.stale
+            }
+            for name in ["locate_member","drop_location","reorder_location","move_location","clear_location","place_location"] {
+                try database.perform("DROP TRIGGER IF EXISTS "+name)
+            }
+            try database.perform("DROP TABLE spatial_blocks")
+            for statement in WindowIndex.spatialStorage { try database.perform(statement) }
+            let proof = try database.rows("""
+            WITH actual AS (SELECT value FROM spatial_blocks CROSS JOIN json_each(points)),
+            expected AS (SELECT json_insert(f.fact,'$[#]',m.ordering) AS value
+              FROM members m JOIN window_facts f ON m.id=f.id WHERE m.latitude IS NOT NULL)
+            SELECT (SELECT count(*) FROM members),
+                   (SELECT count(*) FROM members WHERE latitude IS NOT NULL)=(SELECT count(*) FROM actual),
+                   NOT EXISTS(SELECT value FROM actual EXCEPT SELECT value FROM expected),
+                   NOT EXISTS(SELECT value FROM expected EXCEPT SELECT value FROM actual),
+                   NOT EXISTS(SELECT 1 FROM spatial_blocks WHERE json_array_length(points)>0 AND
+                     (summary IS NULL OR summary->>7<>json_array_length(points)))
+            """,limit:1)
+            guard proof == [[.integer(Int64(head.size)),.integer(1),.integer(1),.integer(1),.integer(1)]] else {
+                throw Failure.corrupt
+            }
+        }
+    }
+}

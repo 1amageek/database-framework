@@ -348,3 +348,34 @@ import Foundation
     #expect(empty.first?[0] == .integer(93))
     #expect(empty.first?[4] == .text("[]"))
 }
+
+@Test func spatialDailyKeepsGapsAndParallelPeriods() throws {
+    let db = try RelationStore(path: ":memory:")
+    for sql in SpatialBlocks.schema { try db.perform(sql) }
+    try db.perform("CREATE TABLE periods(id TEXT,first INTEGER,last INTEGER)")
+    try db.perform(SpatialBlocks.populate(from:"SELECT json('[\"a\",\"g\",1,35,139,1,4,3,[[1,2],[2,2],[4,4]],{},\"0\"]') point"))
+    let plan = WindowCoverage(days:1..<5,group:nil,flag:false,bounds:[130,30,140,40],center:nil,radius:nil,lanes:[],multiple:true)
+    let daily = try #require(plan.dailyCounts(first:1,lanes:["g"]))
+    let rows = try db.rows(daily.statement, daily.arguments.map(RelationStore.Value.text),limit:31)
+    #expect(rows.map { $0[0] } == [.integer(1),.integer(2),.integer(4)])
+    #expect(rows.allSatisfy { $0[2] == .integer(1) })
+}
+
+@Test func rotatedFilterKeepsTheSameTotalsAndDailyCells() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let a = SelectionMember(id:"a",order:"01",group:"red",flag:true,latitude:35,longitude:139,intervals:[1...2],terms:[])
+    let b = SelectionMember(id:"b",order:"02",group:"blue",flag:true,latitude:36,longitude:138,intervals:[2...3],terms:[])
+    let c = SelectionMember(id:"c",order:"03",group:"red",flag:true,latitude:nil,longitude:nil,intervals:[2...3],terms:[])
+    try store.save([a,b,c],deleting:[])
+    for box in [nil,[130.0,30,140,40]] {
+        let plan = WindowCoverage(days:1..<4,group:nil,flag:true,bounds:box,center:nil,radius:nil,lanes:["red","blue"],seed:3,multiple:false)
+        let total = try store.database.rows(plan.total,plan.filterArguments.map(RelationStore.Value.text),limit:1)
+        #expect(total == [[.integer(box == nil ? 3 : 2)]])
+        let daily = try #require(plan.dailyCounts(first:1,lanes:["red","blue"]))
+        let cells = try store.database.rows(daily.statement,daily.arguments.map(RelationStore.Value.text),limit:6)
+        #expect(cells.count == (box == nil ? 5 : 4))
+        #expect(cells.contains([.integer(2),.text("red"),.integer(box == nil ? 2 : 1)]))
+        #expect(cells.contains([.integer(3),.text("blue"),.integer(1)]))
+    }
+}
