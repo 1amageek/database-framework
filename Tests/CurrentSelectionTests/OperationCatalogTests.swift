@@ -72,3 +72,13 @@ import Testing
     try database.perform("UPDATE samples SET p=n+1 WHERE entity='b'")
     #expect(try database.rows(query.statement,arguments,limit:4).first?.first == .null)
 }
+
+@Test func transactionSlotsAreStableAndValidateArgumentCounts() throws {
+    let model = try HostedModel("items",[.text("id")],key:["id"])
+    var catalog = OperationCatalog()
+    try catalog.register("lookup", model.fetch(matching:[.equal("id")]))
+    try catalog.register("create", model.create())
+    let commands = try catalog.transactionCommands()
+    #expect(commands.map(\.name) == ["create","lookup"])
+    #expect(commands.map(\.arity) == [0,1])
+}

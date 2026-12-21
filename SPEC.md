@@ -75,3 +75,7 @@ Hosted snapshots declare their member relation, eligible scope, measures,
 admissible cohorts, limits and result names. Rate parameters are bound at
 execution. A snapshot contains only ranked members or an explicit error.
 Maintenance operations delete bounded ordered pages within the host lease.
+
+A hosted transaction invokes a fixed, checked command set generated from its
+catalog. The binding count and identities belong to the build. Runtime input
+cannot select a statement. Results and all references expire with the call.

@@ -61,3 +61,19 @@ extension OperationCatalog {
         try register(name,query)
     }
 }
+
+extension OperationCatalog {
+    /// A build-local command identity and its exact number of bound values.
+    public struct TransactionCommand {
+        public let name: String
+        public let arity: Int
+    }
+
+    /// Returns the same order to the compiled caller and the metered connection.
+    public func transactionCommands() throws -> [TransactionCommand] {
+        try operations.sorted { $0.key < $1.key }.map { name, operation in
+            try validate(name, arguments: operation.bindings)
+            return TransactionCommand(name: name, arity: operation.bindings)
+        }
+    }
+}
