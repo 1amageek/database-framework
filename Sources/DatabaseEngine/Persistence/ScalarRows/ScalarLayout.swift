@@ -54,10 +54,17 @@ struct ScalarLayout: Sendable {
         signature = (isIndex ? "selection-v1|" : "") + ordered.map { "\($0.fieldNumber):\($0.name.utf8.count):\($0.name):\($0.type.rawValue)" }.joined(separator: "|")
     }
 
+    private func position(of identity: FieldIdentity) -> Int? {
+        fields.firstIndex { $0.name == identity.name && $0.fieldNumber == identity.number }
+    }
+
+    func covers(_ projection: [FieldIdentity]) -> Bool {
+        if projection.isEmpty { return coversModel }
+        return projection.allSatisfy { position(of: $0) != nil }
+    }
+
     func column(_ identity: FieldIdentity) throws -> Int {
-        guard let index = fields.firstIndex(where: {
-            $0.name == identity.name && $0.fieldNumber == identity.number
-        }) else { throw QueryPageError.unsupportedSelection }
+        guard let index = position(of: identity) else { throw QueryPageError.unsupportedSelection }
         return index
     }
 

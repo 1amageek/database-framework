@@ -72,14 +72,18 @@ extension QueryExecutor {
                 return QueryPage(items: [], totalCount: includeTotalCount ? 0 : nil, nextCursor: nil)
             }
             if let layout = rowLayout {
-                guard !policy.requiresPerEntityReadAuthorization || (!includeTotalCount && columns.isEmpty),
+                guard !policy.requiresPerEntityReadAuthorization || (!includeTotalCount && !countOnly),
                       query.forcedIndex == nil,
                       !countOnly || query.fetchOffset == nil, order.allSatisfy({ $0.distance == nil }),
                       size < 4096 else { throw QueryPageError.unsupportedSelection }
                 let rows = try await ScalarRows(layout, items: store.itemSubspace, transaction: access)
                 let filters = try layout.filters(query.predicates)
-                let needsSource = layout.isIndex && !layout.coversModel && columns.isEmpty
-                let selected = needsSource ? [0] : try columns.map(layout.column)
+                // Only the output may require the source. Filtering, ordering and
+                // the result window must be resolved before any source lookup.
+                // A read policy may depend on fields omitted from the output.
+                let inputs = policy.requiresPerEntityReadAuthorization ? [] : columns
+                let needsSource = layout.isIndex && !layout.covers(inputs)
+                let selected = needsSource ? [0] : try inputs.map(layout.column)
                 try await rows.validateCoverage(in: store.itemSubspace)
                 guard let stamp = rows.initialRevision else {
                     guard cursor == nil else { throw QueryPageError.invalidCursor }

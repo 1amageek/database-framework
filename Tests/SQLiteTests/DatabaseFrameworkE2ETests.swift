@@ -667,6 +667,16 @@ struct DatabaseFrameworkE2ETests {
         try createContext.insert(original)
         try await createContext.save()
 
+        struct Headline: Sendable {
+            let title: String
+            let id: String
+        }
+        let fields = DatabaseFrameworkE2ESecuredDocument.fields
+        let headlines = createContext.fetch(DatabaseFrameworkE2ESecuredDocument.self)
+            .select(Headline.init, fields.title, fields.id)
+        let visible = try await headlines.limit(1).execute()
+        #expect(visible.map(\.title) == ["Original"])
+
         var transferred = original
         transferred.ownerID = "bob"
         transferred.title = "Transferred"
@@ -676,6 +686,9 @@ struct DatabaseFrameworkE2ETests {
         try updateContext.update(transferred)
         try await updateContext.save()
 
+        await #expect(throws: SecurityError.self) {
+            try await headlines.limit(1).execute()
+        }
         do {
             let deleteContext = container.testBaseContext(
                 authorization: aliceAuthorization

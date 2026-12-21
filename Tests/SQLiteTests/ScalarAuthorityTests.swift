@@ -111,6 +111,21 @@ struct ScalarAuthorityTests {
         let result = try await selected.execute()
         #expect(result.map(\.id) == ["999", "998"])
         #expect(result.first?.tags == ["late", "late"])
+        struct Label: Sendable {
+            let tags: [String]
+            let id: String
+        }
+        let labels = selected.select(Label.init, TaggedStock.fields.tags, TaggedStock.fields.id)
+        let batch = try await labels.limit(2).execute()
+        #expect(batch.map(\.id) == ["999", "998"])
+        #expect(batch.map(\.tags) == result.map(\.tags))
+        let start = try await labels.page(size: 1)
+        let position = try #require(start.nextCursor)
+        let end = try await labels.page(size: 1, after: position)
+        #expect(start.items.first?.id == "999")
+        #expect(end.items.first?.id == "998")
+        #expect(end.items.first?.tags == ["late", "late"])
+        #expect(end.nextCursor == nil)
         #expect(try await selected.count() == 2)
         #expect(try await all.count() == 1000)
         let page = try await selected.page(size: 1, includeTotalCount: true)
