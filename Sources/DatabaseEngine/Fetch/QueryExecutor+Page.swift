@@ -211,3 +211,25 @@ private extension Predicate {
         }
     }
 }
+
+extension QueryExecutor {
+    /// Collect a bounded result, rejecting truncation rather than returning a prefix.
+    /// Each continuation remains bound to the original query, policy and revision.
+    public func collect(upTo maximum: Int, pageSize: Int = 128) async throws -> [T] {
+        guard maximum > 0, pageSize > 0 else { throw QueryPageError.invalidSize }
+        var result: [T] = []
+        var cursor: QueryPageCursor?
+        repeat {
+            try Task.checkCancellation()
+            let page = try await page(size: min(maximum - result.count, pageSize), after: cursor)
+            result.append(contentsOf: page.items)
+            cursor = page.nextCursor
+            if cursor != nil && (result.count >= maximum || page.items.isEmpty) {
+                throw QueryCollectionError.excess
+            }
+        } while cursor != nil
+        return result
+    }
+}
+
+public enum QueryCollectionError: Error { case excess }

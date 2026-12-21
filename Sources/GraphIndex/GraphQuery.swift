@@ -463,6 +463,19 @@ public struct GraphQueryBuilder<T: Persistable>: Sendable {
     private let index: DeclaredPropertyGraphIndex
     private let ontologyContext: OntologyContext?  // F-6: ontology context
 
+    private var graphTarget: GraphScanTarget = .all
+
+    /// Scope the index prefix before matching any vertex.
+    public func inGraph(_ name: String) throws -> Self {
+        guard !name.isEmpty, index.configuration.namespaceFieldName != nil,
+              index.configuration.declarativeStrategy == .namedGraphStore else {
+            throw GraphQueryError.invalidNamespace
+        }
+        var copy = self
+        copy.graphTarget = .named(.identifier(name))
+        return copy
+    }
+
     private var fromPattern: Pattern = .any
     private var edgePattern: Pattern = .any
     private var toPattern: Pattern = .any
@@ -611,7 +624,7 @@ public struct GraphQueryBuilder<T: Persistable>: Sendable {
                 from: fromValue.map(GraphIdentity.identifier),
                 edge: edgeValue.map(GraphIdentity.identifier),
                 to: toValue.map(GraphIdentity.identifier),
-                graphTarget: .all,
+                graphTarget: graphTarget,
                 propertyFilters: propertyFilters.isEmpty ? nil : propertyFilters,
                 transaction: transaction
             )
@@ -684,6 +697,7 @@ extension DatabaseContext {
 
 /// Errors for graph query operations
 public enum GraphQueryError: Error, Sendable, CustomStringConvertible {
+    case invalidNamespace
     case invalidLimit(Int)
 
     /// executeItems() is not supported for graph indexes
@@ -695,6 +709,7 @@ public enum GraphQueryError: Error, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
+        case .invalidNamespace: return "A named graph index and namespace are required"
         case .invalidLimit(let limit):
             return "Graph query result limit must be positive: \(limit)"
         case .executeItemsNotSupported:

@@ -11,15 +11,16 @@ struct ScalarLayout: Sendable {
 
     let isIndex: Bool
     let coversModel: Bool
+    let indexes: [[Int]]
 
     static func selection(for runtime: EntityRuntimeRegistration, engine: any StorageEngine) throws -> ScalarLayout? {
         if let authority = runtime.rowLayout { return authority }
         guard engine.admitsSQLRows, !runtime.usesKeyedStorage else { return nil }
-        do { return try ScalarLayout(runtime.entity, isIndex: true) }
+        do { return try ScalarLayout(runtime.entity, isIndex: true, orderedAccess: engine.directoryAccess.backend == .sqlite) }
         catch RelationPlan.Failure.unsupported { return nil }
     }
 
-    init(_ entity: Schema.Entity, isIndex: Bool = false) throws {
+    init(_ entity: Schema.Entity, isIndex: Bool = false, orderedAccess: Bool = true) throws {
         self.isIndex = isIndex
         guard entity.identifierType == .string,
               isIndex || (entity.indexes.isEmpty && entity.relationships.isEmpty),
@@ -48,6 +49,20 @@ struct ScalarLayout: Sendable {
             default: throw RelationPlan.Failure.unsupported
             }
         }
+        var paths = [[Int]]()
+        if orderedAccess && isIndex {
+            for index in entity.indexes where index.type == .ordered {
+                let keys = index.fieldIdentities
+                let positions = keys.compactMap { key in
+                    ordered.firstIndex { $0.fieldNumber == key.number && $0.name == key.name }
+                }
+                guard !positions.isEmpty, positions.count == keys.count, positions.first != 0 else { continue }
+                // A predicate over the leading field must retain primary-key
+                // order even when the remaining declared keys are unconstrained.
+                for path in [[positions[0]],positions] where !paths.contains(path) { paths.append(path) }
+            }
+        }
+        indexes = paths
         name = entity.name
         fields = ordered
         table = RelationPlan.Table(1, columns: columns)

@@ -65,14 +65,14 @@ struct ScalarRows: Sendable {
 
     @discardableResult
     func execute(_ action: RelationPlan.Action, filters: [RelationPlan.Filter] = [],
-                 offset: Int = 0, sorting: [RelationPlan.Sort] = [], after: [RelationPlan.Value]? = nil, work: RelationWork? = nil) async throws -> [[RelationPlan.Value]] {
-        try await transaction.executeRelation(.init(scope: scope, table: layout.table, action: action, filters: filters, offset: offset, sorting: sorting, after:after, work: work, isDerivedIndex: layout.isIndex))
+                 offset: Int = 0, sorting: [RelationPlan.Sort] = [], after: [RelationPlan.Value]? = nil, work: RelationWork? = nil, refreshStatistics: Bool = false) async throws -> [[RelationPlan.Value]] {
+        try await transaction.executeRelation(.init(scope: scope, table: layout.table, action: action, filters: filters, offset: offset, sorting: sorting, after:after, work: work, isDerivedIndex: layout.isIndex, refreshStatistics: refreshStatistics))
     }
 
     func existing(_ id: Tuple, creating: Bool = false) async throws -> PersistedModel? {
         if try await revision() == nil {
             guard creating else { return nil }
-            try await execute(.create(unique: [], indexes: []))
+            try await execute(.create(unique: [], indexes: layout.indexes))
             try advanceRevision()
             return nil
         }
