@@ -54,3 +54,11 @@ its auxiliary relations. Project declared fields in key order, using bounded
 seeks with bound scalar inputs. Reject malformed identifiers and partial
 joins. Never create an absent source. Exercise snapshot isolation, malformed
 reads, compound continuation and the hosted execution path.
+
+## Hosted model access
+
+Compile a deployment-scoped set of named reads and mutations from
+application declarations through StorageKit. Resolve every name before
+publication. Reject duplicate commands, unknown fields and invalid arity.
+The driver executes each operation once inside the caller's synchronous
+transaction and propagates errors. Schema installation is explicit.

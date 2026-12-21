@@ -98,3 +98,39 @@ extension FieldObject {
         return n
     }
 }
+
+extension CollectionReader {
+    /// Returns membership for a bounded set of requested keys without reading any document bodies.
+    public func existingIDs(in keys: [String]) throws -> Set<String> {
+        guard (1...64).contains(keys.count), Set(keys).count == keys.count, !keys.contains("") else {
+            throw Failure.invalidRequest
+        }
+        var matches = Set<String>()
+        for start in stride(from:0,to:keys.count,by:30) {
+            let batch = Array(keys[start..<min(start+30,keys.count)])
+            let rows = try Self.read(SelectionRelations.requestedMembers,
+                                     batch + Array(repeating:"",count:30-batch.count),maximum:batch.count)
+            for row in rows {
+                let id = try row.text("id")
+                guard batch.contains(id), matches.insert(id).inserted else { throw Failure.incomplete }
+            }
+        }
+        return matches
+    }
+}
+
+extension CollectionReader {
+    /// Projects a required text field for an ordered page of separate documents.
+    public func textValues(_ field:String, in document:String, for ids:[String]) throws -> [String] {
+        guard ids.count <= 30, !ids.contains(""), !document.isEmpty else { throw Failure.invalidRequest }
+        if ids.isEmpty { return [] }
+        let path = try Self.path([field])
+        let arguments = [path] + ids + Array(repeating:"", count:30-ids.count) + [document]
+        let rows = try Self.read(SelectionRelations.payloadFields,arguments,maximum:ids.count)
+        guard rows.count == ids.count else { throw Failure.incomplete }
+        return try zip(ids,rows).map { id, row in
+            guard row["id"] == .string(id) else { throw Failure.incomplete }
+            return try row.text("projected")
+        }
+    }
+}

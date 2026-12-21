@@ -100,3 +100,19 @@ extension SelectionRelations {
         """
     }
 }
+
+extension SelectionRelations {
+    /// The values table drives at most one primary key probe per nonempty slot.
+    static var requestedMembers: String {
+        let slots = Array(repeating: "(?)", count: 30).joined(separator: ",")
+        return "SELECT m.id FROM (VALUES \(slots)) CROSS JOIN members m ON m.id=column1 WHERE column1<>''"
+    }
+}
+
+extension SelectionRelations {
+    /// Projects only the requested field, preserving key order through the explicit slot.
+    static var payloadFields: String {
+        let slots = (0..<30).map { "(\($0),?)" }.joined(separator:",")
+        return "SELECT p.id,json_extract(p.body,?) AS projected FROM (VALUES \(slots)) CROSS JOIN payloads p ON p.id=column2 AND p.name=? WHERE column2<>'' ORDER BY column1"
+    }
+}
