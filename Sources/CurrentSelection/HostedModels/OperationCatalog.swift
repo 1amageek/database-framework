@@ -47,3 +47,17 @@ extension OperationCatalog {
         self = proposed
     }
 }
+
+extension OperationCatalog {
+    /// Registers a bounded snapshot of eligible members ranked by two measured rates.
+    public mutating func registerRates(
+        _ name: String, members: HostedModel, through end: String, observations: HostedModel,
+        member: String, policy: String, day: String, cohort: String, allowed: [String],
+        trials: String, primary: String, secondary: String, limit: Int
+    ) throws {
+        let query = try members.standardizedRates(through:end, observations:observations,
+            member:member, policy:policy, day:day, cohort:cohort, allowed:allowed,
+            trials:trials, primary:primary, secondary:secondary, limit:limit)
+        try register(name,query)
+    }
+}

@@ -70,3 +70,8 @@ as single operations. The contribution declaration pairs a counter update
 with its associated flag union on the caller's synchronous transaction.
 Neither operation may be registered in isolation on a declaration error.
 Test prior-source retention, repeated observations and rollback.
+
+Hosted snapshots declare their member relation, eligible scope, measures,
+admissible cohorts, limits and result names. Rate parameters are bound at
+execution. A snapshot contains only ranked members or an explicit error.
+Maintenance operations delete bounded ordered pages within the host lease.
