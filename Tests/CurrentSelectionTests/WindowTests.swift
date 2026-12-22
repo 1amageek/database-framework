@@ -433,3 +433,32 @@ import Foundation
         }
     }
 }
+
+/// Every supported category count must fit the hosted aggregate budget.
+@Test func categoryCountDoesNotMultiplyDailyAccumulators() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let lanes = (1...16).map { "group-\($0)" }
+    let members = lanes.map { group in
+        SelectionMember(id: group, order: group, group: group, flag: false, latitude: 35,
+                        longitude: 139, intervals: [1...2, 2...2, 31...31], terms: ["featured"])
+    }
+    try store.save(members, deleting: [])
+    for multiple in [true, false] {
+        let plan = WindowCoverage(days: 1..<32, group: nil, flag: false, bounds: nil, center: nil,
+                                  radius: nil, lanes: [], multiple: multiple, labels: ["featured"])
+        for count in [1, 5, 16] {
+            let categories = Array(lanes.prefix(count))
+            let daily = try #require(plan.dailyCounts(first: 1, lanes: categories))
+            let values = daily.arguments.map(RelationStore.Value.text)
+            let instructions = try store.database.rows("EXPLAIN " + daily.statement, values, limit: 30000)
+            let aggregates = instructions.filter { $0[1] == .text("AggStep") }.count
+            #expect(aggregates <= 32, "Includes at most one extra aggregate for overlapping intervals")
+            let cells = try store.database.rows(daily.statement, values, limit: 496)
+            let expected: [[RelationStore.Value]] = [1, 2, 31].flatMap { day in
+                categories.map { [.integer(day), .text($0), .integer(1)] }
+            }
+            #expect(cells == expected)
+        }
+    }
+}
