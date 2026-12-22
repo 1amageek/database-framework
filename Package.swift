@@ -40,8 +40,6 @@ let package = Package(
         .iOS(.v26),
     ],
     products: [
-        .library(name: "CurrentSelection", targets: ["CurrentSelection"]),
-        .library(name: "SelectionPublication", targets: ["SelectionPublication"]),
         .library(name: "DatabaseMath", targets: ["DatabaseMath"]),
         .library(name: "DatabaseEngine", targets: ["DatabaseEngine"]),
         .library(
@@ -130,10 +128,6 @@ let package = Package(
         ),
     ],
     targets: [
-        .target(name: "CurrentSelection", dependencies: [.product(name: "RelationStore", package: "storage-kit")]),
-        .testTarget(name: "CurrentSelectionTests", dependencies: ["CurrentSelection", .product(name: "RelationStore", package: "storage-kit")]),
-        .target(name: "SelectionPublication", dependencies: [.product(name: "StoragePublication", package: "storage-kit")]),
-        .testTarget(name: "SelectionPublicationTests", dependencies: ["SelectionPublication"]),
         .executableTarget(
             name: "DatabaseEmbeddedRuntimeContract",
             dependencies: ["DatabaseEmbedded", "DatabaseRuntime", "QueryAST",
