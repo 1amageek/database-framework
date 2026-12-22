@@ -47,8 +47,11 @@ struct GraphAlgorithmWorkBudgetTests {
     @Test("cancelled consumption does not mutate state")
     func cancelledConsumptionDoesNotMutateState() async {
         let budget = GraphAlgorithmWorkBudget(maximumWorkUnits: 1)
-        let task = Task { try budget.consume() }
-        task.cancel()
+        let task = Task {
+            // Order cancellation before consumption, independent of scheduler timing.
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try budget.consume()
+        }
 
         await #expect(throws: CancellationError.self) {
             try await task.value
