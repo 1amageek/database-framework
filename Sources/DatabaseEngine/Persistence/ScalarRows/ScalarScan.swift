@@ -30,7 +30,7 @@ struct ScalarScan {
     mutating func next() async throws -> PersistedModel? {
         if buffer.isEmpty {
             guard remaining > 0 else { return nil }
-            try Task.checkCancellation()
+            if Task.isCancelled { throw CancellationError() }
             let size = min(remaining, 256)
             let filters = after.map { [RelationPlan.Filter(0, .greater, .text($0))] } ?? []
             let action = RelationPlan.Action.select(fields: columns, limit: size)
