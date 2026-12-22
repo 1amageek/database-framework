@@ -393,6 +393,10 @@ import Foundation
     let measured = try db.measuredRows(daily.statement,daily.arguments.map(RelationStore.Value.text),limit:31)
     #expect(measured.rows == [[.integer(1),.text("g"),.integer(1000)],[.integer(2),.text("g"),.integer(2000)],[.integer(3),.text("g"),.integer(1000)]])
     #expect(measured.steps < 50000)
+    let bounded = try #require(query.dailyCounts(first: 1, lanes: ["absent","g"], memberBound: 2000))
+    let weighted = try db.measuredRows(bounded.statement, bounded.arguments.map(RelationStore.Value.text), limit: 62)
+    #expect(weighted.rows == measured.rows)
+    #expect(weighted.steps < 50000)
 }
 
 /// Mixed calendars must read the input page once, including members with gaps.
@@ -459,6 +463,36 @@ import Foundation
                 categories.map { [.integer(day), .text($0), .integer(1)] }
             }
             #expect(cells == expected)
+            let bounded = try #require(plan.dailyCounts(first: 1, lanes: categories, memberBound: members.count))
+            let projected = try store.database.rows(bounded.statement, values, limit: 496)
+            #expect(projected == expected)
         }
+    }
+}
+
+/// The current publication must not sort input rows or nonempty calendar cells.
+@Test func dailyProjectionAvoidsSortingBoundedCounts() throws {
+    let store = try SelectionStore(path: ":memory:")
+    try store.install()
+    let groups = ["other", "b", "z", "a", "c"]
+    let events = (0..<63).map { index in
+        SelectionMember(id: "id-\(index)", order: "o", group: "c", flag: false, latitude: 35,
+                        longitude: 139, intervals: [1...31, 3...5], terms: ["featured"])
+    }
+    try store.save(events, deleting: [])
+    let plan = WindowCoverage(days: 1..<32, group: nil, flag: false, bounds: nil, center: nil,
+                              radius: nil, lanes: [], multiple: false, labels: ["featured"])
+    let query = try #require(plan.dailyCounts(first: 1, lanes: groups, memberBound: events.count))
+    let arguments = query.arguments.map(RelationStore.Value.text)
+    let instructions = try store.database.rows("EXPLAIN " + query.statement, arguments, limit: 30000)
+    #expect(!instructions.contains { $0[1] == .text("SorterOpen") || $0[1] == .text("Sort") })
+    let cells = try store.database.rows(query.statement, arguments, limit: 155)
+    #expect(cells == (1...31).map { [.integer(Int64($0)), .text("c"), .integer(63)] })
+    // Exercise an exact power of two, the top usable bit and the
+    // wide-counter path against the original grouped implementation.
+    for bound in [64, 490, 4095, 4096, 50000, Int.max] {
+        let request = try #require(plan.dailyCounts(first: 1, lanes: groups, memberBound: bound))
+        let other = try store.database.rows(request.statement, arguments, limit: 155)
+        #expect(other == cells)
     }
 }

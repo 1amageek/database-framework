@@ -350,6 +350,11 @@ extension WindowCoverage {
     /// Intersect the selected intervals with a calendar of at most 31 consecutive keys.
     /// Each member contributes one bit per day, even with overlapping intervals.
     public func dailyCounts(first: Int, lanes: [String]) -> (statement: String, arguments: [String])? {
+        dailyCounts(first: first, lanes: lanes, memberBound: nil)
+    }
+
+    /// Uses the revision-pinned collection size as an upper bound on every daily field.
+    func dailyCounts(first: Int, lanes: [String], memberBound: Int?) -> (statement: String, arguments: [String])? {
         guard !lanes.isEmpty, lanes.count <= 16,
               first >= 0, first <= 99999969 else { return nil }
         let end = first + 30
@@ -371,6 +376,27 @@ extension WindowCoverage {
             order += " WHEN ?\(args.count) THEN \(index)"
         }
         order += " END"
+        if let bound = memberBound, bound >= 0 {
+            // Each member contributes at most once for a given day. Every
+            // partial sum fits too, so neither carry nor REAL promotion can
+            // change an adjacent counter. Leave the signed high bit unused.
+            let width = max(1, Int.bitWidth - bound.leadingZeroBitCount)
+            if width * lanes.count <= 63 {
+                let field = UInt64.max >> (64 - width)
+                let names = lanes.indices.map { "?" + String(filterArguments.count + 1 + $0) }
+                let counters = (0..<31).map { "sum(contribution) FILTER(WHERE mask & \(1 << $0))" }
+                let sql = """
+                SELECT day+\(first) AS d,json_extract(jsonb_array(\(names.joined(separator:","))),'$['||lane||']') AS category,
+                       (json_extract(cells,'$['||day||']') >> (lane*\(width))) & \(field) AS total
+                FROM (SELECT jsonb_array(\(counters.joined(separator:","))) AS cells
+                      FROM (SELECT mask,weight << (\(width)*(\(order))) AS contribution
+                            FROM (\(masks)) LIMIT -1 OFFSET 0))
+                CROSS JOIN \(Self.indices(31,"day")) CROSS JOIN \(Self.indices(lanes.count,"lane"))
+                WHERE total>0
+                """
+                return (sql, args)
+            }
+        }
         let sums = (0..<31).map { "sum(weight) FILTER(WHERE mask & \(1 << $0))" }
         let sql = """
         SELECT day+\(first) AS d,category,json_extract(cells,'$['||day||']') AS total

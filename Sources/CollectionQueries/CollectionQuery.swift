@@ -54,7 +54,7 @@ public struct CollectionQuery {
     /// Returns database aggregates, rejecting duplicate groups.
     public func dailyCounts(first:Int, groups:[String]) throws -> [Int:[String:Int]] {
         guard (1...16).contains(groups.count),
-              let counts = plan.dailyCounts(first:first, lanes:groups) else { throw Failure.invalidRequest }
+              let counts = plan.dailyCounts(first:first, lanes:groups, memberBound:size) else { throw Failure.invalidRequest }
         let rows = try CollectionReader.read(counts.statement,counts.arguments,maximum:31*groups.count)
         var result = [Int:[String:Int]]()
         for row in rows {

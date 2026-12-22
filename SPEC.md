@@ -104,3 +104,12 @@ the outer storage transaction for primary rows and all derived writes. Run
 the semantic block and EXPLAIN suites on SQLite in both CI profiles, including
 a committed read through the public model API. Do not switch to key storage
 or exempt a model from automatic binding to satisfy a transaction test.
+
+For a revision whose maximum daily counters fit together in a signed
+SQLite integer, sum the disjoint category fields once per day without a
+temporary sort. Only the verified collection cardinality in the same
+snapshot may bound each field. For an unknown or larger bound use exact
+grouped counts, never truncate, overlap fields or round through REAL.
+Compare both forms on overlapping ranges, empty groups, field boundaries,
+arbitrary category order and weighted summaries. Recheck hosted physical
+reads on the same 24 regions with cold and warm state.
