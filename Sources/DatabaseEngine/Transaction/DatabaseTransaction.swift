@@ -177,21 +177,53 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
         identifiedBy ids: [Model.ID],
         consistency: TransactionReadConsistency = .serializable
     ) async throws -> [Model] {
-        try await performOperation { _ in
+        guard !ids.isEmpty else { return [] }
+        return try await performOperation { _ in
             guard let subspaces = try await openSubspaces(for: type) else {
                 return []
             }
+            let runtime = try entityRuntime(named: Model.persistableType)
+            if runtime.rowLayout != nil {
+                var models: [Model] = []
+                models.reserveCapacity(ids.count)
+                for id in ids {
+                    if let model = try await fetchModel(
+                        of: type,
+                        identifiedBy: id,
+                        from: subspaces,
+                        consistency: consistency
+                    ) {
+                        models.append(model)
+                    }
+                }
+                return models
+            }
+            let entitySubspace = subspaces.items.subspace(Model.persistableType)
+            var keys: [ByteString] = []
+            keys.reserveCapacity(ids.count)
+            for id in ids {
+                keys.append(entitySubspace.pack(try PersistableIdentifierKeyCodec.tuple(for: id)))
+            }
+            let storage = container.itemStorageFactory.make(
+                transaction: storageAccess,
+                blobsSubspace: subspaces.blobs
+            )
+            let payloads = try await storage.readBatch(
+                for: keys,
+                snapshot: consistency == .snapshot
+            )
             var models: [Model] = []
             models.reserveCapacity(ids.count)
-            for id in ids {
-                if let model = try await fetchModel(
-                    of: type,
-                    identifiedBy: id,
-                    from: subspaces,
-                    consistency: consistency
-                ) {
-                    models.append(model)
-                }
+            for bytes in payloads {
+                guard let bytes else { continue }
+                let persistedModel = try DataAccess.deserializePersistedModel(
+                    bytes,
+                    expectedEntity: Model.persistableType
+                )
+                let canonicalModel = try runtime.canonicalized(persistedModel)
+                let model = try canonicalModel.decode(as: Model.self)
+                try readPolicy.authorizeGet(canonicalModel)
+                models.append(model)
             }
             return models
         }

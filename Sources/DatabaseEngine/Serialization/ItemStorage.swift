@@ -97,6 +97,34 @@ public struct ItemStorage: Sendable {
         )
     }
 
+    /// Reads, structurally validates, and checksum-verifies multiple entities in input order.
+    public func readBatch(
+        for keys: [ByteString],
+        snapshot: Bool = false
+    ) async throws -> [ByteString?] {
+        guard !keys.isEmpty else { return [] }
+        let envelopes = try await transaction.getValues(
+            for: keys,
+            snapshot: snapshot
+        )
+        var results: [ByteString?] = []
+        results.reserveCapacity(keys.count)
+        for (key, envelopeBytes) in zip(keys, envelopes) {
+            guard let envelopeBytes else {
+                results.append(nil)
+                continue
+            }
+            results.append(
+                try await decodeStoredValue(
+                    envelopeBytes,
+                    for: key,
+                    snapshot: snapshot
+                )
+            )
+        }
+        return results
+    }
+
     /// Reads one entity while admitting retained and assembly storage before
     /// allocation. The returned bytes own the reservation for their lifetime.
     package func readRetained(
