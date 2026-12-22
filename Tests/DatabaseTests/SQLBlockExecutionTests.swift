@@ -17,6 +17,44 @@ struct SQLBlockExecutionTests {
         var title: String = ""
     }
 
+    #if SQLITE
+    @Test("Primary rows participate in point reads and keyset scans across the SQL batch boundary")
+    func scanPrimaryRows() async throws {
+        let container = try await makeContainer()
+        defer { await container.shutdown() }
+        let context = container.testBaseContext()
+        let keys = (1000...1257).map(String.init)
+        let steps = keys.map { SQLBlockStep.statement(insert($0, "value")) }
+        _ = try await context.executeSQLBlock(SQLBlock(steps: steps), options: options())
+        try await context.withTransaction { transaction in
+            let path = DatabaseEngine.DirectoryPath<BlockItem>()
+            let first = try await transaction.scan(BlockItem.self, in: path, after: nil, limit: 257, consistency: .serializable)
+            #expect(first.items.map(\.id) == Array(keys.prefix(257)))
+            let continuation = first.continuation
+            let cursor = try #require(continuation)
+            let last = try await transaction.scan(BlockItem.self, in: path, after: cursor, limit: 2, consistency: .serializable)
+            #expect(last.items.map(\.id) == ["1257"])
+            let end = last.continuation
+            #expect(end == nil)
+        }
+    }
+
+    @Test("Releasing a nested checkpoint never commits the outer transaction")
+    func rollbackAfterNestedRelease() async throws {
+        let container = try await makeContainer()
+        defer { await container.shutdown() }
+        let context = container.testBaseContext()
+        let block = try SQLBlock(steps: [
+            .savepoint("outer"), .statement(insert("discard", "before")),
+            .savepoint("inner"), .statement(update("after")), .release("inner"),
+            .rollbackTo("outer"), .release("outer"), .statement(insert("retain", "committed"))
+        ])
+        _ = try await context.executeSQLBlock(block, options: options())
+        #expect(try await context.model(for: "discard", as: BlockItem.self) == nil)
+        #expect(try await context.model(for: "retain", as: BlockItem.self)?.title == "committed")
+    }
+    #endif
+
     @Test("One block commits writes and preserves ordered typed and empty rows")
     func readOwnWritesAndOrderedResults() async throws {
         let container = try await makeContainer()

@@ -142,45 +142,20 @@ extension ScalarRows {
 extension ScalarRows {
     /// The SQL catalog reader has its own authorization and retention budget.
     /// Ordinary Selection.page bypasses this catalog materialization entirely.
-    func catalogRows(runtime: EntityRuntimeRegistration, policy: DatabaseReadPolicy,
+    func catalogRows(runtime: EntityRuntimeRegistration, policy: DatabaseReadPolicy?,
                      fields: Set<String>?, limit: Int, offset: Int, after: ByteString?,
                      meter: DatabaseWorkMeter) async throws -> DatabaseRetainedPersistedModels {
         var result = try DatabaseRetainedArrayBuilder<DatabaseRetainedPersistedModels.Entry?>(
             workMeter: meter, stage: .storageRow,
             layout: try DatabaseRetainedArrayLayout.forElement(DatabaseRetainedPersistedModels.Entry?.self))
-        guard initialRevision != nil else {
-            return try DatabaseRetainedPersistedModels(buffer: result.finish())
+        let identifier = try after.map { try Tuple(packed: $0) }
+        var scan = try ScalarScan(rows: self, after: identifier, limit: limit, offset: offset, meter: meter)
+        while let model = try await scan.next() {
+            try policy?.authorizeGet(model, fields: fields)
+            let retained = try DatabaseRetainedStoredModel.admit(model, runtime: runtime, workMeter: meter)
+            let admission = try result.prepareAppend(footprint: DatabaseIntermediateFootprint(rows: 1), at: .storageRow)
+            result.append(retained.makeEntry(), using: admission)
         }
-        var filters: [RelationPlan.Filter] = []
-        if let after {
-            let tuple = try Tuple(packed: after)
-            guard case .string(let key) = try tuple.value(at: 0) else { throw RelationPlan.Failure.invalid }
-            filters = [.init(0,.greater,.text(key))]
-        }
-        let columns = Array(layout.fields.indices)
-        var remaining = limit
-        var skip = offset
-        repeat {
-            let requested = min(remaining, 256)
-            let conditions = filters
-            let start = skip
-            let page = try await meter.withRelationWork(at: .storageRow) { work in
-                try await transaction.executeRelation(.init(scope:scope,table:layout.table,
-                    action:.select(fields:columns,limit:requested),filters:conditions,offset:start,work:work))
-            }
-            for row in page {
-                let model = try layout.decode(row,columns:columns)
-                try policy.authorizeGet(model,fields:fields)
-                let retained = try DatabaseRetainedStoredModel.admit(model,runtime:runtime,workMeter:meter)
-                let admission = try result.prepareAppend(footprint:DatabaseIntermediateFootprint(rows:1),at:.storageRow)
-                result.append(retained.makeEntry(),using:admission)
-            }
-            if page.count < requested { break }
-            guard case .text(let key) = page.last?.first else { throw RelationPlan.Failure.corrupt }
-            filters = [.init(0,.greater,.text(key))]
-            remaining -= page.count
-            skip = 0
-        } while remaining > 0
         return try DatabaseRetainedPersistedModels(buffer: result.finish())
     }
 }

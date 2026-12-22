@@ -1115,7 +1115,7 @@ run_linux_sqlite() {
     traits="$traits,MultiBase"
     expected="$SQLITE_MULTI_BASE_EXPECTED_TEST_COUNT"
   fi
-  run_backend_tests sqlite "$traits" "$expected" SQLiteTests
+  run_backend_tests sqlite "$traits" "$expected" 'SQLiteTests|SQLBlockExecutionTests|S16SQLExplainExecutionTests'
 }
 
 run_linux_postgresql() {
@@ -1180,7 +1180,9 @@ run_macos_sqlite() {
       --require-zero-skips \
       --require-zero-expected-failures \
       --require-zero-runtime-warnings \
-      --only-testing SQLiteTests
+      --only-testing SQLiteTests \
+      --only-testing DatabaseTests/SQLBlockExecutionTests \
+      --only-testing DatabaseTests/S16SQLExplainExecutionTests
 }
 
 run_all() {

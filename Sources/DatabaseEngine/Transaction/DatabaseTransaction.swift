@@ -245,6 +245,24 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
                 beginSelector = .firstGreaterOrEqual(begin)
             }
 
+            if let layout = runtime.rowLayout {
+                let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+                let after = try continuation.map { try typeSubspace.unpack($0.storageKey) }
+                var scan = try ScalarScan(rows: rows, after: after, limit: limit + 1)
+                var models: [Model] = []
+                while let record = try await scan.next() {
+                    if models.count == limit, let last = models.last {
+                        let key = typeSubspace.pack(try PersistableIdentifierKeyCodec.tuple(for: last))
+                        let next = try DatabaseScanContinuation(entity: Model.persistableType,
+                            partitionPath: subspaces.partitionPath, storageKey: key)
+                        return DatabaseScanPage<Model>(items: models, continuation: next)
+                    }
+                    try readPolicy.authorizeGet(record)
+                    models.append(try record.decode(as: Model.self))
+                }
+                return DatabaseScanPage<Model>(items: models, continuation: nil)
+            }
+
             var entries = try await TransactionRangeCollection.collect(
                 using: storageAccess,
                 from: beginSelector,
@@ -741,12 +759,18 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
             if let partition {
                 let runtime = try entityRuntime(named: relation.entityName)
                 if let subspaces = try await openSubspaces(for: runtime.entity, partition: partition) {
-                    let (begin, end) = subspaces.items.subspace(relation.entityName).range()
-                    let storage = container.itemStorageFactory.make(transaction: storageAccess, blobsSubspace: subspaces.blobs)
-                    rows = try await Self.consumePersistedModels(storage: storage, begin: begin, end: end,
-                        startingAfter: nil, scanLimit: maximumRows + 1, expectedCount: 0, offset: 0,
-                        entity: relation.entityName, runtime: runtime, readPolicy: nil,
-                        authorizedFields: nil, workMeter: workMeter)
+                    if let layout = runtime.rowLayout {
+                        let source = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+                        rows = try await source.catalogRows(runtime: runtime, policy: nil, fields: nil,
+                            limit: maximumRows + 1, offset: 0, after: nil, meter: workMeter)
+                    } else {
+                        let (begin, end) = subspaces.items.subspace(relation.entityName).range()
+                        let storage = container.itemStorageFactory.make(transaction: storageAccess, blobsSubspace: subspaces.blobs)
+                        rows = try await Self.consumePersistedModels(storage: storage, begin: begin, end: end,
+                            startingAfter: nil, scanLimit: maximumRows + 1, expectedCount: 0, offset: 0,
+                            entity: relation.entityName, runtime: runtime, readPolicy: nil,
+                            authorizedFields: nil, workMeter: workMeter)
+                    }
                     guard rows.count <= maximumRows else {
                         throw DatabaseEntityMutationError.changeLimitExceeded(actual: rows.count, maximum: maximumRows)
                     }
@@ -1293,6 +1317,12 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
         ) else {
             return nil
         }
+        if let layout = runtime.rowLayout {
+            let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            guard let model = try await rows.existing(id) else { return nil }
+            try readPolicy.authorizeGet(model, fields: fields)
+            return model
+        }
         let key = subspaces.items.subspace(entity).pack(id)
         let storage = container.itemStorageFactory.make(
             transaction: storageAccess,
@@ -1330,6 +1360,14 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
             partition: partition
         ) else {
             return nil
+        }
+        if let layout = runtime.rowLayout {
+            let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            guard let model = try await rows.existing(id) else { return nil }
+            try readPolicy.authorizeGet(model, fields: fields)
+            let retained = try DatabaseRetainedStoredModel.admit(model, runtime: runtime, workMeter: workMeter)
+            try workMeter.checkpoint(at: .storageRow)
+            return retained.makeEntry()
         }
         let key = subspaces.items.subspace(entity).pack(id)
         let storage = container.itemStorageFactory.make(
@@ -1562,44 +1600,20 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
                 hasMoreSourceRows: false
             )
         }
-        let (begin, end) = subspaces.items.subspace(entity).range()
-        let storage = container.itemStorageFactory.make(
-            transaction: storageAccess,
-            blobsSubspace: subspaces.blobs
-        )
-        var iterator = storage.scan(
-            begin: begin,
-            end: end,
-            startingAfter: nil,
-            snapshot: false,
-            limit: storageLimit,
-            workMeter: workMeter,
-            stage: .storageRow
-        ).makeAsyncIterator()
         var sourceRowCount = 0
-        while let (_, data) = try await iterator.next() {
-            try workMeter.consume(at: .storageRow)
-            try DatabaseByteProcessingMeter.consume(
-                byteCount: data.count,
-                passes: 2,
-                workMeter: workMeter,
-                stage: .storageRow
-            )
-            let persistedModel = try DataAccess.deserializePersistedModel(
-                data,
-                expectedEntity: entity
-            )
-            let model = try runtime.canonicalized(persistedModel)
+        func collect(
+            _ model: borrowing PersistedModel,
+            sourceRowCount: inout Int,
+            changes: inout DatabaseRetainedArrayBuilder<EntityMutationChange>,
+            isolation: isolated DatabaseTransaction
+        ) async throws -> Bool {
             try workMeter.checkpoint(at: .storageRow)
             try readPolicy.authorizeGet(model)
             guard sourceRowCount < maximumRows else {
-                return DatabaseRetainedEntityMutationScan(
-                    changes: changes.finish(),
-                    hasMoreSourceRows: true
-                )
+                return true
             }
             sourceRowCount += 1
-            guard let prepared = try await transform(model) else { continue }
+            guard let prepared = try await transform(model) else { return false }
             guard prepared.workMeter === workMeter else {
                 throw DatabaseIntermediateReservationError.workMeterMismatch
             }
@@ -1621,10 +1635,56 @@ public final actor DatabaseTransaction: DatabaseTransactionWriting, DatabaseTran
                     make: { change }
                 )
             }
+
+            return false
+        }
+        var hasMore = false
+        if let layout = runtime.rowLayout {
+            let rows = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+            var scan = try ScalarScan(rows: rows, after: nil, limit: storageLimit, meter: workMeter)
+            while let model = try await scan.next() {
+                if try await collect(model, sourceRowCount: &sourceRowCount, changes: &changes, isolation: self) {
+                    hasMore = true
+                    break
+                }
+            }
+        } else {
+            let (begin, end) = subspaces.items.subspace(entity).range()
+            let storage = container.itemStorageFactory.make(
+                transaction: storageAccess,
+                blobsSubspace: subspaces.blobs
+            )
+            var iterator = storage.scan(
+                begin: begin,
+                end: end,
+                startingAfter: nil,
+                snapshot: false,
+                limit: storageLimit,
+                workMeter: workMeter,
+                stage: .storageRow
+            ).makeAsyncIterator()
+            while let (_, data) = try await iterator.next() {
+                try workMeter.consume(at: .storageRow)
+                try DatabaseByteProcessingMeter.consume(
+                    byteCount: data.count,
+                    passes: 2,
+                    workMeter: workMeter,
+                    stage: .storageRow
+                )
+                let persistedModel = try DataAccess.deserializePersistedModel(
+                    data,
+                    expectedEntity: entity
+                )
+                let model = try runtime.canonicalized(persistedModel)
+                if try await collect(model, sourceRowCount: &sourceRowCount, changes: &changes, isolation: self) {
+                    hasMore = true
+                    break
+                }
+            }
         }
         return DatabaseRetainedEntityMutationScan(
             changes: changes.finish(),
-            hasMoreSourceRows: false
+            hasMoreSourceRows: hasMore
         )
     }
 
@@ -2383,11 +2443,18 @@ extension DatabaseTransaction {
             }
             for path in paths {
                 guard let subspaces = try await openSubspaces(for: runtime.entity, partition: path) else { continue }
-                let (begin, end) = subspaces.items.subspace(relation.entityName).range()
-                let storage = container.itemStorageFactory.make(transaction: storageAccess, blobsSubspace: subspaces.blobs)
-                let rows = try await Self.consumePersistedModels(storage: storage, begin: begin, end: end,
-                    startingAfter: nil, scanLimit: maximumRows == Int.max ? Int.max : maximumRows - output.count + 1, expectedCount: 0, offset: 0,
-                    entity: relation.entityName, runtime: runtime, readPolicy: nil, authorizedFields: nil, workMeter: meter)
+                let rows: DatabaseRetainedPersistedModels
+                if let layout = runtime.rowLayout {
+                    let source = try await ScalarRows(layout, items: subspaces.items, transaction: storageAccess)
+                    rows = try await source.catalogRows(runtime: runtime, policy: nil, fields: nil,
+                        limit: maximumRows == Int.max ? Int.max : maximumRows - output.count + 1, offset: 0, after: nil, meter: meter)
+                } else {
+                    let (begin, end) = subspaces.items.subspace(relation.entityName).range()
+                    let storage = container.itemStorageFactory.make(transaction: storageAccess, blobsSubspace: subspaces.blobs)
+                    rows = try await Self.consumePersistedModels(storage: storage, begin: begin, end: end,
+                        startingAfter: nil, scanLimit: maximumRows == Int.max ? Int.max : maximumRows - output.count + 1, expectedCount: 0, offset: 0,
+                        entity: relation.entityName, runtime: runtime, readPolicy: nil, authorizedFields: nil, workMeter: meter)
+                }
                 for entry in rows {
                     guard output.count < maximumRows else {
                         throw DatabaseEntityMutationError.changeLimitExceeded(actual: maximumRows + 1, maximum: maximumRows)

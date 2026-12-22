@@ -87,3 +87,20 @@ Maintenance operations delete bounded ordered pages within the host lease.
 A hosted transaction invokes a fixed, checked command set generated from its
 catalog. The binding count and identities belong to the build. Runtime input
 cannot select a statement. Results and all references expire with the call.
+
+### Hosted daily aggregation
+
+The database groups categories as data. A 31-day request uses at most
+31 daily accumulators independent of the number of requested categories
+(1 through 16). Evaluate the interval source once, preserve day and requested
+category order and omit zero cells. Test actual cells and SQLite aggregate
+instructions, including filtered selections on the hosted execution path.
+
+### Checkpointed public SQL on native rows
+
+The automatically selected relational layout remains authoritative throughout
+a SQL block, including ANALYZE, savepoint rollback, release and abort. Reuse
+the outer storage transaction for primary rows and all derived writes. Run
+the semantic block and EXPLAIN suites on SQLite in both CI profiles, including
+a committed read through the public model API. Do not switch to key storage
+or exempt a model from automatic binding to satisfy a transaction test.
